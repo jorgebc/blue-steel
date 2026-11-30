@@ -11,6 +11,7 @@ import com.bluesteel.domain.campaign.Campaign;
 import com.bluesteel.domain.session.NarrativeBlock;
 import com.bluesteel.domain.session.Session;
 import java.util.List;
+import java.util.UUID;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.core.task.TaskExecutor;
@@ -81,6 +82,15 @@ public class SessionIngestionEventListener {
   }
 
   private void runPipeline(SessionSubmittedEvent event) throws Exception {
+    int claimed = sessionRepository.claimInitialAttempt(event.sessionId(), event.attemptId());
+    if (claimed != 1) {
+      log.warn(
+          "Ignored duplicate or stale session submission sessionId={} attemptId={}",
+          event.sessionId(),
+          event.attemptId());
+      return;
+    }
+
     Session session =
         sessionRepository
             .findById(event.sessionId())
@@ -109,7 +119,7 @@ public class SessionIngestionEventListener {
                           "Campaign not found for session: " + event.sessionId()));
     } catch (Exception e) {
       log.error("Pipeline dispatch failed before session load sessionId={}", event.sessionId(), e);
-      recordFailure(session, PIPELINE_DISPATCH_FAILED, e);
+      recordFailure(session, PIPELINE_DISPATCH_FAILED, "PIPELINE_DISPATCH", event.attemptId(), e);
       throw e;
     }
 
@@ -120,7 +130,7 @@ public class SessionIngestionEventListener {
       extractionResult =
           extractionPipelineService.run(session, block.rawSummaryText(), contentLanguage);
     } catch (Exception e) {
-      recordFailure(session, EXTRACTION_FAILED, e);
+      recordFailure(session, EXTRACTION_FAILED, "EXTRACTION", event.attemptId(), e);
       throw e;
     }
 
@@ -128,7 +138,7 @@ public class SessionIngestionEventListener {
     try {
       resolved = entityResolutionService.run(session.campaignId(), extractionResult);
     } catch (Exception e) {
-      recordFailure(session, ENTITY_RESOLUTION_FAILED, e);
+      recordFailure(session, ENTITY_RESOLUTION_FAILED, "ENTITY_RESOLUTION", event.attemptId(), e);
       throw e;
     }
 
@@ -138,23 +148,32 @@ public class SessionIngestionEventListener {
           conflictDetectionService.run(
               session.campaignId(), extractionResult, resolved, contentLanguage);
     } catch (Exception e) {
-      recordFailure(session, CONFLICT_DETECTION_FAILED, e);
+      recordFailure(session, CONFLICT_DETECTION_FAILED, "CONFLICT_DETECTION", event.attemptId(), e);
       throw e;
     }
 
     try {
       diffGenerationService.run(session, extractionResult, resolved, conflicts);
     } catch (Exception e) {
-      recordFailure(session, DIFF_GENERATION_FAILED, e);
+      recordFailure(session, DIFF_GENERATION_FAILED, "DIFF_GENERATION", event.attemptId(), e);
       throw e;
     }
   }
 
-  private void recordFailure(Session session, String failureCode, Exception originalFailure)
+  private void recordFailure(
+      Session session,
+      String failureCode,
+      String failureStage,
+      UUID attemptId,
+      Exception originalFailure)
       throws Exception {
     try {
+      int updated =
+          sessionRepository.saveFailureAttempt(session.id(), attemptId, failureCode, failureStage);
+      if (updated != 1) {
+        throw new IllegalStateException("Session failure write was stale or deleted");
+      }
       session.markFailed(failureCode);
-      sessionRepository.save(session);
     } catch (Exception persistenceFailure) {
       persistenceFailure.addSuppressed(originalFailure);
       log.error(

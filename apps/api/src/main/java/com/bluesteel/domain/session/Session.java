@@ -21,6 +21,9 @@ public class Session {
   private String diffPayload;
   private Instant committedAt;
   private Instant updatedAt;
+  private int attemptCount;
+  private UUID attemptId;
+  private String failureStage;
 
   private Session(
       UUID id,
@@ -32,7 +35,10 @@ public class Session {
       String diffPayload,
       Instant committedAt,
       Instant createdAt,
-      Instant updatedAt) {
+      Instant updatedAt,
+      int attemptCount,
+      UUID attemptId,
+      String failureStage) {
     this.id = id;
     this.campaignId = campaignId;
     this.ownerId = ownerId;
@@ -43,12 +49,27 @@ public class Session {
     this.committedAt = committedAt;
     this.createdAt = createdAt;
     this.updatedAt = updatedAt;
+    this.attemptCount = attemptCount;
+    this.attemptId = attemptId;
+    this.failureStage = failureStage;
   }
 
   /** Creates a new session in {@code PENDING} status. */
   public static Session create(UUID id, UUID campaignId, UUID ownerId, Instant now) {
     return new Session(
-        id, campaignId, ownerId, SessionStatus.PENDING, null, null, null, null, now, now);
+        id,
+        campaignId,
+        ownerId,
+        SessionStatus.PENDING,
+        null,
+        null,
+        null,
+        null,
+        now,
+        now,
+        0,
+        null,
+        null);
   }
 
   /** Reconstructs a session from persisted state (adapter use only). */
@@ -63,6 +84,37 @@ public class Session {
       Instant committedAt,
       Instant createdAt,
       Instant updatedAt) {
+    return reconstitute(
+        id,
+        campaignId,
+        ownerId,
+        status,
+        sequenceNumber,
+        failureReason,
+        diffPayload,
+        committedAt,
+        createdAt,
+        updatedAt,
+        status == SessionStatus.PENDING ? 0 : 1,
+        null,
+        null);
+  }
+
+  /** Reconstructs a session including attempt fencing metadata (adapter use only). */
+  public static Session reconstitute(
+      UUID id,
+      UUID campaignId,
+      UUID ownerId,
+      SessionStatus status,
+      Integer sequenceNumber,
+      String failureReason,
+      String diffPayload,
+      Instant committedAt,
+      Instant createdAt,
+      Instant updatedAt,
+      int attemptCount,
+      UUID attemptId,
+      String failureStage) {
     return new Session(
         id,
         campaignId,
@@ -73,7 +125,24 @@ public class Session {
         diffPayload,
         committedAt,
         createdAt,
-        updatedAt);
+        updatedAt,
+        attemptCount,
+        attemptId,
+        failureStage);
+  }
+
+  /** Claims the initial attempt atomically in persistence. */
+  public void claimInitialAttempt(UUID attemptId) {
+    requireStatus(SessionStatus.PENDING, "claimInitialAttempt");
+    if (attemptCount != 0) {
+      throw new InvalidSessionStateTransitionException(
+          "claimInitialAttempt requires attemptCount=0");
+    }
+    this.status = SessionStatus.PROCESSING;
+    this.attemptCount = 1;
+    this.attemptId = attemptId;
+    this.failureStage = null;
+    this.updatedAt = Instant.now();
   }
 
   /** {@code PENDING → PROCESSING}. */
@@ -91,6 +160,12 @@ public class Session {
     this.updatedAt = Instant.now();
   }
 
+  /** {@code PROCESSING → DRAFT} guarded by the current attempt UUID. */
+  public void toDraft(String diffPayload, UUID attemptId) {
+    requireCurrentAttempt(attemptId, "toDraft");
+    toDraft(diffPayload);
+  }
+
   /** {@code PENDING | PROCESSING → FAILED}; records the failure reason. */
   public void markFailed(String reason) {
     if (status != SessionStatus.PENDING && status != SessionStatus.PROCESSING) {
@@ -99,6 +174,19 @@ public class Session {
     }
     this.status = SessionStatus.FAILED;
     this.failureReason = reason;
+    this.updatedAt = Instant.now();
+  }
+
+  /** Records a guarded pipeline or recovery failure for the current attempt. */
+  public void markFailed(String reason, String failureStage, UUID attemptId) {
+    requireCurrentAttempt(attemptId, "markFailed");
+    if (status != SessionStatus.PENDING && status != SessionStatus.PROCESSING) {
+      throw new InvalidSessionStateTransitionException(
+          "markFailed requires PENDING or PROCESSING but was " + status);
+    }
+    this.status = SessionStatus.FAILED;
+    this.failureReason = reason;
+    this.failureStage = failureStage;
     this.updatedAt = Instant.now();
   }
 
@@ -168,5 +256,23 @@ public class Session {
 
   public Instant updatedAt() {
     return updatedAt;
+  }
+
+  public int attemptCount() {
+    return attemptCount;
+  }
+
+  public UUID attemptId() {
+    return attemptId;
+  }
+
+  public String failureStage() {
+    return failureStage;
+  }
+
+  private void requireCurrentAttempt(UUID attemptId, String operation) {
+    if (this.attemptId == null || !this.attemptId.equals(attemptId)) {
+      throw new InvalidSessionStateTransitionException(operation + " requires the current attempt");
+    }
   }
 }

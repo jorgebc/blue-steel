@@ -3,7 +3,6 @@ package com.bluesteel.application.session;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.assertj.core.api.Assertions.catchThrowable;
-import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -53,6 +52,18 @@ class SessionIngestionEventListenerTest {
 
   @BeforeEach
   void setUp() {
+    when(sessionRepository.claimInitialAttempt(
+            org.mockito.ArgumentMatchers.any(UUID.class),
+            org.mockito.ArgumentMatchers.any(UUID.class)))
+        .thenReturn(1);
+    org.mockito.Mockito.lenient()
+        .when(
+            sessionRepository.saveFailureAttempt(
+                org.mockito.ArgumentMatchers.any(UUID.class),
+                org.mockito.ArgumentMatchers.any(UUID.class),
+                org.mockito.ArgumentMatchers.isA(String.class),
+                org.mockito.ArgumentMatchers.isA(String.class)))
+        .thenReturn(1);
     sut =
         new SessionIngestionEventListener(
             sessionRepository,
@@ -257,6 +268,7 @@ class SessionIngestionEventListenerTest {
     ExtractionResult extraction =
         new ExtractionResult("Mira entered.", List.of(), List.of(), List.of(), List.of());
     RuntimeException resolutionFailure = new RuntimeException("Resolution provider unavailable");
+    UUID attemptId = UUID.randomUUID();
 
     when(sessionRepository.findById(sessionId)).thenReturn(Optional.of(session));
     when(narrativeBlockRepository.findBySessionId(sessionId)).thenReturn(Optional.of(block));
@@ -266,12 +278,14 @@ class SessionIngestionEventListenerTest {
     when(entityResolutionService.run(campaignId, extraction)).thenThrow(resolutionFailure);
 
     assertThatThrownBy(
-            () -> sut.onSessionSubmitted(new SessionSubmittedEvent(sessionId, campaignId)))
+            () ->
+                sut.onSessionSubmitted(new SessionSubmittedEvent(sessionId, campaignId, attemptId)))
         .isSameAs(resolutionFailure);
 
     assertThat(session.status()).isEqualTo(com.bluesteel.domain.session.SessionStatus.FAILED);
     assertThat(session.failureReason()).isEqualTo("ENTITY_RESOLUTION_FAILED");
-    verify(sessionRepository).save(session);
+    verify(sessionRepository)
+        .saveFailureAttempt(sessionId, attemptId, "ENTITY_RESOLUTION_FAILED", "ENTITY_RESOLUTION");
   }
 
   @Test
@@ -290,6 +304,7 @@ class SessionIngestionEventListenerTest {
         new ExtractionResult("The decree was refused.", List.of(), List.of(), List.of(), List.of());
     List<ResolvedEntity> resolved = List.of();
     RuntimeException conflictFailure = new RuntimeException("Conflict provider unavailable");
+    UUID attemptId = UUID.randomUUID();
 
     when(sessionRepository.findById(sessionId)).thenReturn(Optional.of(session));
     when(narrativeBlockRepository.findBySessionId(sessionId)).thenReturn(Optional.of(block));
@@ -301,12 +316,15 @@ class SessionIngestionEventListenerTest {
         .thenThrow(conflictFailure);
 
     assertThatThrownBy(
-            () -> sut.onSessionSubmitted(new SessionSubmittedEvent(sessionId, campaignId)))
+            () ->
+                sut.onSessionSubmitted(new SessionSubmittedEvent(sessionId, campaignId, attemptId)))
         .isSameAs(conflictFailure);
 
     assertThat(session.status()).isEqualTo(com.bluesteel.domain.session.SessionStatus.FAILED);
     assertThat(session.failureReason()).isEqualTo("CONFLICT_DETECTION_FAILED");
-    verify(sessionRepository).save(session);
+    verify(sessionRepository)
+        .saveFailureAttempt(
+            sessionId, attemptId, "CONFLICT_DETECTION_FAILED", "CONFLICT_DETECTION");
   }
 
   @Test
@@ -316,17 +334,20 @@ class SessionIngestionEventListenerTest {
     UUID campaignId = UUID.randomUUID();
     UUID ownerId = UUID.randomUUID();
     Session session = Session.create(sessionId, campaignId, ownerId, Instant.now());
+    UUID attemptId = UUID.randomUUID();
 
     when(sessionRepository.findById(sessionId)).thenReturn(Optional.of(session));
     when(narrativeBlockRepository.findBySessionId(sessionId)).thenReturn(Optional.empty());
 
     assertThatThrownBy(
-            () -> sut.onSessionSubmitted(new SessionSubmittedEvent(sessionId, campaignId)))
+            () ->
+                sut.onSessionSubmitted(new SessionSubmittedEvent(sessionId, campaignId, attemptId)))
         .isInstanceOf(IllegalStateException.class);
 
     assertThat(session.status()).isEqualTo(com.bluesteel.domain.session.SessionStatus.FAILED);
     assertThat(session.failureReason()).isEqualTo("PIPELINE_DISPATCH_FAILED");
-    verify(sessionRepository).save(session);
+    verify(sessionRepository)
+        .saveFailureAttempt(sessionId, attemptId, "PIPELINE_DISPATCH_FAILED", "PIPELINE_DISPATCH");
   }
 
   @Test
@@ -344,6 +365,7 @@ class SessionIngestionEventListenerTest {
         new ExtractionResult("Mira entered.", List.of(), List.of(), List.of(), List.of());
     RuntimeException resolutionFailure = new RuntimeException("Resolution provider unavailable");
     RuntimeException persistenceFailure = new RuntimeException("Database unavailable");
+    UUID attemptId = UUID.randomUUID();
 
     when(sessionRepository.findById(sessionId)).thenReturn(Optional.of(session));
     when(narrativeBlockRepository.findBySessionId(sessionId)).thenReturn(Optional.of(block));
@@ -351,11 +373,15 @@ class SessionIngestionEventListenerTest {
         .thenReturn(Optional.of(campaign(campaignId, ownerId)));
     when(extractionPipelineService.run(session, rawText, CONTENT_LANGUAGE)).thenReturn(extraction);
     when(entityResolutionService.run(campaignId, extraction)).thenThrow(resolutionFailure);
-    doThrow(persistenceFailure).when(sessionRepository).save(session);
+    when(sessionRepository.saveFailureAttempt(
+            sessionId, attemptId, "ENTITY_RESOLUTION_FAILED", "ENTITY_RESOLUTION"))
+        .thenThrow(persistenceFailure);
 
     Throwable thrown =
         catchThrowable(
-            () -> sut.onSessionSubmitted(new SessionSubmittedEvent(sessionId, campaignId)));
+            () ->
+                sut.onSessionSubmitted(
+                    new SessionSubmittedEvent(sessionId, campaignId, attemptId)));
     assertThat(thrown).isSameAs(persistenceFailure);
     assertThat(thrown.getSuppressed()).containsExactly(resolutionFailure);
   }

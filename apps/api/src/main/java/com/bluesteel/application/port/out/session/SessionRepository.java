@@ -11,6 +11,18 @@ public interface SessionRepository {
   /** Persists a new or updated session. */
   void save(Session session);
 
+  /** Atomically claims PENDING as one initial attempt. */
+  int claimInitialAttempt(UUID sessionId, UUID attemptId);
+
+  /** Fenced processing heartbeat/write for the current attempt. */
+  int saveProcessingAttempt(UUID sessionId, UUID attemptId);
+
+  /** Fenced draft diff write for the current attempt. */
+  int saveDraftAttempt(UUID sessionId, UUID attemptId, String diffPayload);
+
+  /** Fenced failure write for the current attempt. */
+  int saveFailureAttempt(UUID sessionId, UUID attemptId, String failureReason, String failureStage);
+
   /** Returns the session by id, or empty if not found. */
   Optional<Session> findById(UUID id);
 

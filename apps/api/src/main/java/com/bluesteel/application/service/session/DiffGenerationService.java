@@ -71,8 +71,16 @@ public class DiffGenerationService {
               buildConflictCards(conflicts, extraction, resolved));
 
       String json = objectMapper.writeValueAsString(payload);
-      session.toDraft(json);
-      sessionRepository.save(session);
+      if (session.attemptId() == null) {
+        session.toDraft(json);
+        sessionRepository.save(session);
+      } else {
+        session.toDraft(json, session.attemptId());
+        int updated = sessionRepository.saveDraftAttempt(session.id(), session.attemptId(), json);
+        if (updated != 1) {
+          throw new IllegalStateException("Session draft write was stale or deleted");
+        }
+      }
     } catch (Exception e) {
       log.error("Diff generation failed sessionId={}", session.id(), e);
       throw e;

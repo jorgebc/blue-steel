@@ -92,6 +92,14 @@ After attempt data exists, do not drop those columns without preserving required
 first deploy code that no longer reads/writes them, export/retain required data, then run the
 documented rollback. Drain workers before rolling back to code that does not fence writes.
 
+## Deployment rollout
+
+- Drain old worker and scheduler processes before enabling fenced workers. Fencing prevents stale
+  database writes but does not cancel an in-flight provider call.
+- Apply and validate the Liquibase migration, including the backfill and unchanged active-session
+  partial unique index, before releasing new workers.
+- Keep old and new workers drained until no old in-memory tasks can publish late stage writes.
+
 ## Skills
 
 Read `skills/SKILLS_INDEX.md`, `skills/session-ingestion-pipeline/SKILL.md`,

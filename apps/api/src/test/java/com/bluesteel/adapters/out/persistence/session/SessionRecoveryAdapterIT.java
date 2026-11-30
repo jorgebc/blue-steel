@@ -27,22 +27,24 @@ class SessionRecoveryAdapterIT extends TestcontainersPostgresBaseIT {
     UUID oldSessionId = UUID.randomUUID();
     jdbcTemplate.update(
         """
-        INSERT INTO sessions (id, campaign_id, owner_id, status, created_at, updated_at)
-        VALUES (?, ?, ?, 'processing', now() - interval '30 minutes', now() - interval '30 minutes')
+        INSERT INTO sessions (id, campaign_id, owner_id, status, attempt_count, attempt_id, created_at, updated_at)
+        VALUES (?, ?, ?, 'processing', 1, ?, now() - interval '30 minutes', now() - interval '30 minutes')
         """,
         oldSessionId,
         campaignId1,
-        userId);
+        userId,
+        UUID.randomUUID());
 
     UUID recentSessionId = UUID.randomUUID();
     jdbcTemplate.update(
         """
-        INSERT INTO sessions (id, campaign_id, owner_id, status, created_at, updated_at)
-        VALUES (?, ?, ?, 'processing', now(), now())
+        INSERT INTO sessions (id, campaign_id, owner_id, status, attempt_count, attempt_id, created_at, updated_at)
+        VALUES (?, ?, ?, 'processing', 1, ?, now(), now())
         """,
         recentSessionId,
         campaignId2,
-        userId);
+        userId,
+        UUID.randomUUID());
 
     int count = adapter.recoverTimedOutSessions(10);
 

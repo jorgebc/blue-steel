@@ -76,4 +76,7 @@
   <!-- F9.1: per-campaign content language fixed at creation (immutable, D-103) -->
   <include file="db/changelog/0030_add_campaign_content_language.xml"/>
 
+  <!-- F10.1.2: session attempt metadata and conditional write fencing -->
+  <include file="db/changelog/0031_session_attempt_fencing.xml"/>
+
 </databaseChangeLog>

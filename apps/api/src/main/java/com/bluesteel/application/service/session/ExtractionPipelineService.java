@@ -35,8 +35,15 @@ public class ExtractionPipelineService {
    */
   public ExtractionResult run(Session session, String rawSummaryText, String contentLanguage) {
     log.info("Starting extraction stage session_id={}", session.id());
-    session.startProcessing();
-    sessionRepository.save(session);
+    if (session.attemptId() == null) {
+      session.startProcessing();
+      sessionRepository.save(session);
+    } else {
+      int updated = sessionRepository.saveProcessingAttempt(session.id(), session.attemptId());
+      if (updated != 1) {
+        throw new IllegalStateException("Session processing write was stale or deleted");
+      }
+    }
 
     MDC.put("session_id", session.id().toString());
     MDC.put("user_id", session.ownerId().toString());

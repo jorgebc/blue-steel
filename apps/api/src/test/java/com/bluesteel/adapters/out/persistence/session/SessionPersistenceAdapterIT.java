@@ -13,6 +13,7 @@ import com.bluesteel.domain.user.User;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
 import org.junit.jupiter.api.BeforeEach;
@@ -20,6 +21,7 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.dao.DataIntegrityViolationException;
+import org.springframework.jdbc.core.JdbcTemplate;
 
 @DisplayName("SessionPersistenceAdapter")
 class SessionPersistenceAdapterIT extends TestcontainersPostgresBaseIT {
@@ -27,6 +29,7 @@ class SessionPersistenceAdapterIT extends TestcontainersPostgresBaseIT {
   @Autowired private SessionPersistenceAdapter adapter;
   @Autowired private UserPersistenceAdapter userAdapter;
   @Autowired private CampaignPersistenceAdapter campaignAdapter;
+  @Autowired private JdbcTemplate jdbcTemplate;
 
   private UUID ownerId;
   private UUID campaignId;
@@ -242,6 +245,46 @@ class SessionPersistenceAdapterIT extends TestcontainersPostgresBaseIT {
     adapter.save(draft);
 
     assertThat(adapter.findLatestCommittedSessionId(campaignId)).contains(latest.id());
+  }
+
+  @Test
+  @DisplayName("should reject stale diff and failure writes from an old attempt")
+  void staleAttemptWrites_areRejected() {
+    Instant now = Instant.now().truncatedTo(ChronoUnit.MICROS);
+    Session session = Session.create(UUID.randomUUID(), campaignId, ownerId, now);
+    adapter.save(session);
+
+    UUID currentAttempt = UUID.randomUUID();
+    assertThat(adapter.claimInitialAttempt(session.id(), currentAttempt)).isEqualTo(1);
+    assertThat(adapter.saveDraftAttempt(session.id(), UUID.randomUUID(), "{}")).isEqualTo(0);
+    assertThat(
+            adapter.saveFailureAttempt(
+                session.id(), UUID.randomUUID(), "EXTRACTION_FAILED", "EXTRACTION"))
+        .isEqualTo(0);
+
+    Map<String, Object> row =
+        jdbcTemplate.queryForMap(
+            "SELECT status, attempt_id, failure_reason FROM sessions WHERE id = ?", session.id());
+    assertThat(row.get("status")).isEqualTo("processing");
+    assertThat(row.get("attempt_id")).isEqualTo(currentAttempt);
+    assertThat(row.get("failure_reason")).isNull();
+  }
+
+  @Test
+  @DisplayName("should allow exactly one concurrent initial attempt claim")
+  void duplicateInitialClaims_haveOneWinner() {
+    Instant now = Instant.now().truncatedTo(ChronoUnit.MICROS);
+    Session session = Session.create(UUID.randomUUID(), campaignId, ownerId, now);
+    adapter.save(session);
+
+    UUID firstAttempt = UUID.randomUUID();
+    UUID secondAttempt = UUID.randomUUID();
+    int first = adapter.claimInitialAttempt(session.id(), firstAttempt);
+    int second = adapter.claimInitialAttempt(session.id(), secondAttempt);
+
+    assertThat(first + second).isEqualTo(1);
+    assertThat(adapter.findById(session.id()).orElseThrow().status())
+        .isEqualTo(SessionStatus.PROCESSING);
   }
 
   private Session committedSession(int sequenceNumber, Instant now) {

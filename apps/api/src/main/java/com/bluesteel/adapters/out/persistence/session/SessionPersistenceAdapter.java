@@ -10,6 +10,7 @@ import org.springframework.context.annotation.Lazy;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Sort;
 import org.springframework.stereotype.Component;
+import org.springframework.transaction.annotation.Transactional;
 
 /** JPA-backed implementation of {@link SessionRepository}. */
 @Component
@@ -24,6 +25,31 @@ public class SessionPersistenceAdapter implements SessionRepository {
   @Override
   public void save(Session session) {
     jpaRepository.save(toEntity(session));
+  }
+
+  @Override
+  @Transactional
+  public int claimInitialAttempt(UUID sessionId, UUID attemptId) {
+    return jpaRepository.claimInitialAttempt(sessionId, attemptId);
+  }
+
+  @Override
+  @Transactional
+  public int saveProcessingAttempt(UUID sessionId, UUID attemptId) {
+    return jpaRepository.saveProcessingAttempt(sessionId, attemptId);
+  }
+
+  @Override
+  @Transactional
+  public int saveDraftAttempt(UUID sessionId, UUID attemptId, String diffPayload) {
+    return jpaRepository.saveDraftAttempt(sessionId, attemptId, diffPayload);
+  }
+
+  @Override
+  @Transactional
+  public int saveFailureAttempt(
+      UUID sessionId, UUID attemptId, String failureReason, String failureStage) {
+    return jpaRepository.saveFailureAttempt(sessionId, attemptId, failureReason, failureStage);
   }
 
   @Override
@@ -71,7 +97,10 @@ public class SessionPersistenceAdapter implements SessionRepository {
         e.getDiffPayload(),
         e.getCommittedAt(),
         e.getCreatedAt(),
-        e.getUpdatedAt());
+        e.getUpdatedAt(),
+        e.getAttemptCount(),
+        e.getAttemptId(),
+        e.getFailureStage());
   }
 
   private SessionJpaEntity toEntity(Session s) {
@@ -85,6 +114,9 @@ public class SessionPersistenceAdapter implements SessionRepository {
         s.diffPayload(),
         s.committedAt(),
         s.createdAt(),
-        s.updatedAt());
+        s.updatedAt(),
+        s.attemptCount(),
+        s.attemptId(),
+        s.failureStage());
   }
 }
