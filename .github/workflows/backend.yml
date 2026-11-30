@@ -61,9 +61,11 @@ jobs:
         env:
           DOCKER_HOST: unix:///var/run/docker.sock
           TESTCONTAINERS_DOCKER_CLIENT_STRATEGY: org.testcontainers.dockerclient.EnvironmentAndSystemPropertyClientProviderStrategy
+        # Current GitHub Docker requires API 1.40; docker-java 3.4.2 otherwise negotiates 1.32.
         run: >
           mvn verify
           -Ddocker.host=unix:///var/run/docker.sock
+          -Dapi.version=1.40
           -Ddocker.client.strategy=org.testcontainers.dockerclient.EnvironmentAndSystemPropertyClientProviderStrategy
 
       - name: Mutation tests — domain core (PITest, D-036)
