@@ -9,12 +9,17 @@ import {
   discardSession,
   extractExistingSessionId,
   getSessionDiff,
+  getSessionDetail,
   getSessionStatus,
   getSessions,
+  retrySession,
+  deleteSession,
   sessionKeys,
   submitSession,
   useCommitSession,
+  useDeleteSession,
   useDiscardSession,
+  useRetrySession,
   useSessionDiff,
   useSessions,
   useSessionStatus,
@@ -25,7 +30,10 @@ import type {
   CommitPayload,
   DiffPayload,
   SessionAcceptedResponse,
+  SessionDetail,
+  SessionRetryResponse,
   SessionStatus,
+  SessionStatusResponse,
   SessionSummary,
 } from '@/types/session'
 
@@ -103,13 +111,53 @@ describe('submitSession', () => {
 
 describe('getSessionStatus', () => {
   it('GETs the status endpoint and unwraps the envelope', async () => {
-    const status = { sessionId: 's1', status: 'PROCESSING', failureReason: null, message: null }
+    const status = {
+      sessionId: 's1',
+      status: 'PROCESSING',
+      attemptCount: 1,
+      failureReason: null,
+      failureStage: null,
+      retryable: false,
+      message: null,
+    }
     vi.mocked(apiClient.get).mockResolvedValue(envelope(status))
 
     const result = await getSessionStatus('c1', 's1')
 
     expect(apiClient.get).toHaveBeenCalledWith('/api/v1/campaigns/c1/sessions/s1/status')
     expect(result).toEqual(status)
+  })
+})
+
+describe('getSessionDetail', () => {
+  it('parses nullable sequence numbers and attempt/failure fields without coercion', async () => {
+    const detail: SessionDetail = {
+      sessionId: 's1',
+      campaignId: 'c1',
+      status: 'FAILED',
+      sequenceNumber: null,
+      attemptCount: 2,
+      failureReason: 'EXTRACTION_FAILED',
+      failureStage: 'EXTRACTION',
+      retryable: true,
+      committedAt: null,
+      createdAt: '2026-01-01T09:00:00Z',
+      updatedAt: '2026-01-01T09:30:00Z',
+      narrativeBlockId: 'b1',
+      narrativeSummary: 'A retained summary',
+    }
+    vi.mocked(apiClient.get).mockResolvedValue(envelope(detail))
+
+    const result = await getSessionDetail('c1', 's1')
+
+    expect(apiClient.get).toHaveBeenCalledWith('/api/v1/campaigns/c1/sessions/s1')
+    expect(result.sequenceNumber).toBeNull()
+    expect(result).toMatchObject({
+      attemptCount: 2,
+      failureReason: 'EXTRACTION_FAILED',
+      failureStage: 'EXTRACTION',
+      retryable: true,
+    })
   })
 })
 
@@ -258,10 +306,205 @@ describe('useDiscardSession', () => {
   })
 })
 
+describe('retrySession', () => {
+  it('POSTs to the retry endpoint and parses a 202 response', async () => {
+    const retry: SessionRetryResponse = {
+      sessionId: 's1',
+      status: 'PROCESSING',
+      attemptCount: 2,
+    }
+    vi.mocked(apiClient.post).mockResolvedValue(envelope(retry))
+
+    const result = await retrySession('c1', 's1')
+
+    expect(apiClient.post).toHaveBeenCalledWith('/api/v1/campaigns/c1/sessions/s1/retry')
+    expect(result).toEqual(retry)
+  })
+
+  it('preserves the machine-readable retry error', async () => {
+    vi.mocked(apiClient.post).mockRejectedValue(
+      new ApiClientError('retry limit', 422, [
+        { code: 'SESSION_RETRY_LIMIT_REACHED', message: 'Retry limit reached', field: null },
+      ])
+    )
+
+    await expect(retrySession('c1', 's1')).rejects.toMatchObject({
+      status: 422,
+      errors: [{ code: 'SESSION_RETRY_LIMIT_REACHED' }],
+    })
+  })
+})
+
+describe('useRetrySession', () => {
+  it('updates distinct detail/status caches to PROCESSING and invalidates the list', async () => {
+    vi.mocked(apiClient.post).mockResolvedValue(
+      envelope({ sessionId: 's1', status: 'PROCESSING', attemptCount: 2 })
+    )
+    const queryClient = createTestQueryClient()
+    const invalidateSpy = vi.spyOn(queryClient, 'invalidateQueries')
+    const detail: SessionDetail = {
+      sessionId: 's1',
+      campaignId: 'c1',
+      status: 'FAILED',
+      sequenceNumber: null,
+      attemptCount: 1,
+      failureReason: 'EXTRACTION_FAILED',
+      failureStage: 'EXTRACTION',
+      retryable: true,
+      committedAt: null,
+      createdAt: '2026-01-01T09:00:00Z',
+      updatedAt: '2026-01-01T09:00:00Z',
+      narrativeBlockId: 'b1',
+      narrativeSummary: 'The party entered Barovia.',
+    }
+    const status: SessionStatusResponse = {
+      sessionId: 's1',
+      status: 'FAILED',
+      attemptCount: 1,
+      failureReason: 'EXTRACTION_FAILED',
+      failureStage: 'EXTRACTION',
+      retryable: true,
+      message: null,
+    }
+    queryClient.setQueryData(sessionKeys.detail('c1', 's1'), detail)
+    queryClient.setQueryData(sessionKeys.status('c1', 's1'), status)
+    const localWrapper = ({ children }: { children: ReactNode }) =>
+      createElement(QueryClientProvider, { client: queryClient }, children)
+
+    const { result } = renderHook(() => useRetrySession('c1', 's1'), { wrapper: localWrapper })
+    result.current.mutate()
+
+    await waitFor(() => expect(result.current.isSuccess).toBe(true))
+    expect(queryClient.getQueryData<SessionDetail>(sessionKeys.detail('c1', 's1'))?.status).toBe(
+      'PROCESSING'
+    )
+    expect(
+      queryClient.getQueryData<SessionStatusResponse>(sessionKeys.status('c1', 's1'))
+    ).toMatchObject({ status: 'PROCESSING', attemptCount: 2 })
+    expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: sessionKeys.lists('c1') })
+  })
+
+  it.each([
+    [403, 'FORBIDDEN'],
+    [404, 'SESSION_NOT_FOUND'],
+    [409, 'SESSION_ATTEMPT_IN_PROGRESS'],
+    [422, 'SESSION_NOT_RETRYABLE'],
+  ])('preserves detail/status cache and returns %i %s', async (statusCode, code) => {
+    vi.mocked(apiClient.post).mockRejectedValue(
+      new ApiClientError(code, statusCode as number, [
+        { code, message: 'Retry failed', field: null },
+      ])
+    )
+    const queryClient = createTestQueryClient()
+    const detail = { sessionId: 's1', status: 'FAILED' }
+    const status = { sessionId: 's1', status: 'FAILED' }
+    queryClient.setQueryData(sessionKeys.detail('c1', 's1'), detail)
+    queryClient.setQueryData(sessionKeys.status('c1', 's1'), status)
+    const localWrapper = ({ children }: { children: ReactNode }) =>
+      createElement(QueryClientProvider, { client: queryClient }, children)
+
+    const { result } = renderHook(() => useRetrySession('c1', 's1'), { wrapper: localWrapper })
+    result.current.mutate()
+
+    await waitFor(() => expect(result.current.isError).toBe(true))
+    expect(result.current.error).toMatchObject({
+      status: statusCode,
+      errors: [{ code }],
+    })
+    expect(queryClient.getQueryData(sessionKeys.detail('c1', 's1'))).toEqual(detail)
+    expect(queryClient.getQueryData(sessionKeys.status('c1', 's1'))).toEqual(status)
+  })
+})
+
+describe('deleteSession', () => {
+  it('DELETEs the failed session endpoint', async () => {
+    vi.mocked(apiClient.delete).mockResolvedValue(envelope(null))
+
+    await deleteSession('c1', 's1')
+
+    expect(apiClient.delete).toHaveBeenCalledWith('/api/v1/campaigns/c1/sessions/s1')
+  })
+
+  it('preserves and exposes SESSION_DELETE_BLOCKED', async () => {
+    vi.mocked(apiClient.delete).mockRejectedValue(
+      new ApiClientError('blocked', 409, [
+        { code: 'SESSION_DELETE_BLOCKED', message: 'Protected references exist', field: null },
+      ])
+    )
+
+    await expect(deleteSession('c1', 's1')).rejects.toMatchObject({
+      status: 409,
+      errors: [{ code: 'SESSION_DELETE_BLOCKED' }],
+    })
+  })
+})
+
+describe('useDeleteSession', () => {
+  it('removes detail/status caches and invalidates list/count on success', async () => {
+    vi.mocked(apiClient.delete).mockResolvedValue(envelope(null))
+    const queryClient = createTestQueryClient()
+    const removeSpy = vi.spyOn(queryClient, 'removeQueries')
+    const invalidateSpy = vi.spyOn(queryClient, 'invalidateQueries')
+    queryClient.setQueryData(sessionKeys.detail('c1', 's1'), { sessionId: 's1' })
+    queryClient.setQueryData(sessionKeys.status('c1', 's1'), { sessionId: 's1', status: 'FAILED' })
+    const localWrapper = ({ children }: { children: ReactNode }) =>
+      createElement(QueryClientProvider, { client: queryClient }, children)
+
+    const { result } = renderHook(() => useDeleteSession('c1', 's1'), { wrapper: localWrapper })
+    result.current.mutate()
+
+    await waitFor(() => expect(result.current.isSuccess).toBe(true))
+    expect(removeSpy).toHaveBeenCalledWith({ queryKey: sessionKeys.detail('c1', 's1') })
+    expect(removeSpy).toHaveBeenCalledWith({ queryKey: sessionKeys.status('c1', 's1') })
+    expect(queryClient.getQueryData(sessionKeys.detail('c1', 's1'))).toBeUndefined()
+    expect(queryClient.getQueryData(sessionKeys.status('c1', 's1'))).toBeUndefined()
+    expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: sessionKeys.lists('c1') })
+  })
+
+  it.each([
+    [403, 'FORBIDDEN'],
+    [404, 'SESSION_NOT_FOUND'],
+    [409, 'SESSION_DELETE_BLOCKED'],
+    [422, 'SESSION_INVALID_STATUS'],
+  ])('preserves detail/status cache and surfaces %i %s', async (statusCode, code) => {
+    vi.mocked(apiClient.delete).mockRejectedValue(
+      new ApiClientError(code, statusCode as number, [
+        { code, message: 'Delete failed', field: null },
+      ])
+    )
+    const queryClient = createTestQueryClient()
+    const detail = { sessionId: 's1', status: 'FAILED' }
+    const status = { sessionId: 's1', status: 'FAILED' }
+    queryClient.setQueryData(sessionKeys.detail('c1', 's1'), detail)
+    queryClient.setQueryData(sessionKeys.status('c1', 's1'), status)
+    const localWrapper = ({ children }: { children: ReactNode }) =>
+      createElement(QueryClientProvider, { client: queryClient }, children)
+
+    const { result } = renderHook(() => useDeleteSession('c1', 's1'), { wrapper: localWrapper })
+    result.current.mutate()
+
+    await waitFor(() => expect(result.current.isError).toBe(true))
+    expect(result.current.error).toMatchObject({
+      status: statusCode,
+      errors: [{ code }],
+    })
+    expect(queryClient.getQueryData(sessionKeys.detail('c1', 's1'))).toEqual(detail)
+    expect(queryClient.getQueryData(sessionKeys.status('c1', 's1'))).toEqual(status)
+  })
+})
+
 describe('useSessionStatus refetchInterval', () => {
   function capturedRefetchInterval() {
     vi.mocked(apiClient.get).mockResolvedValue(
-      envelope({ sessionId: 's1', status: 'PROCESSING', failureReason: null, message: null })
+      envelope({
+        sessionId: 's1',
+        status: 'PROCESSING',
+        attemptCount: 1,
+        failureReason: null,
+        failureStage: null,
+        retryable: false,
+        message: null,
+      })
     )
     renderHook(() => useSessionStatus('c1', 's1', true), { wrapper })
     const calls = vi.mocked(rq.useQuery).mock.calls
@@ -300,7 +543,7 @@ const summaries: SessionSummary[] = [
   {
     sessionId: 's2',
     status: 'DRAFT',
-    sequenceNumber: 2,
+    sequenceNumber: null,
     committedAt: null,
     createdAt: '2026-01-02T09:00:00Z',
   },

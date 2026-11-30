@@ -25,7 +25,10 @@ function statusData(overrides: Partial<SessionStatusResponse>): SessionStatusRes
   return {
     sessionId: 's1',
     status: 'PROCESSING',
+    attemptCount: 1,
     failureReason: null,
+    failureStage: null,
+    retryable: false,
     message: null,
     ...overrides,
   }
