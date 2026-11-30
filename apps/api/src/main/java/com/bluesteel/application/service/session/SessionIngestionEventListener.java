@@ -11,6 +11,7 @@ import com.bluesteel.domain.campaign.Campaign;
 import com.bluesteel.domain.session.NarrativeBlock;
 import com.bluesteel.domain.session.Session;
 import java.util.List;
+import java.util.Objects;
 import java.util.UUID;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -65,30 +66,32 @@ public class SessionIngestionEventListener {
   @TransactionalEventListener(phase = TransactionPhase.AFTER_COMMIT, fallbackExecution = true)
   public void onSessionSubmitted(SessionSubmittedEvent event) {
     log.info("Received SessionSubmittedEvent for session {} after commit.", event.sessionId());
-    applicationTaskExecutor.execute(
-        () -> {
-          log.info("Executing pipeline thread for session {}", event.sessionId());
-          try {
-            runPipeline(event);
-          } catch (Exception e) {
-            log.error(
-                "Execution failed inside pipeline thread for session {}", event.sessionId(), e);
-            if (e instanceof RuntimeException runtimeException) {
-              throw runtimeException;
+    try {
+      applicationTaskExecutor.execute(
+          () -> {
+            log.info("Executing pipeline thread for session {}", event.sessionId());
+            try {
+              runPipeline(event);
+            } catch (Exception e) {
+              log.error(
+                  "Execution failed inside pipeline thread for session {}", event.sessionId(), e);
             }
-            throw new IllegalStateException("Unhandled pipeline failure", e);
-          }
-        });
+          });
+    } catch (RuntimeException dispatchFailure) {
+      recordDispatchFailure(event, dispatchFailure);
+    }
   }
 
   private void runPipeline(SessionSubmittedEvent event) throws Exception {
-    int claimed = sessionRepository.claimInitialAttempt(event.sessionId(), event.attemptId());
-    if (claimed != 1) {
-      log.warn(
-          "Ignored duplicate or stale session submission sessionId={} attemptId={}",
-          event.sessionId(),
-          event.attemptId());
-      return;
+    if (!event.attemptAlreadyClaimed()) {
+      int claimed = sessionRepository.claimInitialAttempt(event.sessionId(), event.attemptId());
+      if (claimed != 1) {
+        log.warn(
+            "Ignored duplicate or stale session submission sessionId={} attemptId={}",
+            event.sessionId(),
+            event.attemptId());
+        return;
+      }
     }
 
     Session session =
@@ -98,6 +101,16 @@ public class SessionIngestionEventListener {
                 () ->
                     new IllegalStateException(
                         "Session not found for submitted event: " + event.sessionId()));
+
+    if (event.attemptAlreadyClaimed()
+        && (session.status() != com.bluesteel.domain.session.SessionStatus.PROCESSING
+            || !Objects.equals(session.attemptId(), event.attemptId()))) {
+      log.warn(
+          "Ignored stale retry dispatch sessionId={} attemptId={}",
+          event.sessionId(),
+          event.attemptId());
+      return;
+    }
 
     NarrativeBlock block;
     Campaign campaign;
@@ -157,6 +170,33 @@ public class SessionIngestionEventListener {
     } catch (Exception e) {
       recordFailure(session, DIFF_GENERATION_FAILED, "DIFF_GENERATION", event.attemptId(), e);
       throw e;
+    }
+  }
+
+  private void recordDispatchFailure(SessionSubmittedEvent event, RuntimeException failure) {
+    try {
+      int updated =
+          sessionRepository.saveFailureAttempt(
+              event.sessionId(), event.attemptId(), PIPELINE_DISPATCH_FAILED, "DISPATCH");
+      if (updated != 1) {
+        log.warn(
+            "Ignored stale dispatch failure sessionId={} attemptId={}",
+            event.sessionId(),
+            event.attemptId());
+        return;
+      }
+      log.error(
+          "Could not dispatch session ingestion sessionId={} failureCode={}",
+          event.sessionId(),
+          PIPELINE_DISPATCH_FAILED,
+          failure);
+    } catch (RuntimeException persistenceFailure) {
+      persistenceFailure.addSuppressed(failure);
+      log.error(
+          "Could not record session dispatch failure sessionId={} failureCode={}",
+          event.sessionId(),
+          PIPELINE_DISPATCH_FAILED,
+          persistenceFailure);
     }
   }
 

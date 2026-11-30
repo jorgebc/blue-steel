@@ -27,6 +27,8 @@ import com.bluesteel.domain.exception.QueryTimeoutException;
 import com.bluesteel.domain.exception.RateLimitExceededException;
 import com.bluesteel.domain.exception.RefreshTokenException;
 import com.bluesteel.domain.exception.SessionNotFoundException;
+import com.bluesteel.domain.exception.SessionRetryInProgressException;
+import com.bluesteel.domain.exception.SessionRetryPreconditionException;
 import com.bluesteel.domain.exception.SummaryTooLargeException;
 import com.bluesteel.domain.exception.TokenBudgetExceededException;
 import com.bluesteel.domain.exception.UnauthorizedException;
@@ -181,6 +183,18 @@ public class GlobalExceptionHandler {
   @ResponseStatus(HttpStatus.NOT_FOUND)
   public ApiResponse<Void> handleSessionNotFound(SessionNotFoundException ex) {
     return ApiResponse.error(ApiError.of("SESSION_NOT_FOUND", ex.getMessage()));
+  }
+
+  @ExceptionHandler(SessionRetryInProgressException.class)
+  @ResponseStatus(HttpStatus.CONFLICT)
+  public ApiResponse<Void> handleSessionRetryInProgress(SessionRetryInProgressException ex) {
+    return ApiResponse.error(ApiError.of("SESSION_ATTEMPT_IN_PROGRESS", ex.getMessage()));
+  }
+
+  @ExceptionHandler(SessionRetryPreconditionException.class)
+  @ResponseStatus(HttpStatus.UNPROCESSABLE_CONTENT)
+  public ApiResponse<Void> handleSessionRetryPrecondition(SessionRetryPreconditionException ex) {
+    return ApiResponse.error(ApiError.of(ex.code(), ex.getMessage()));
   }
 
   /** Synchronous Query Mode request exceeded its deadline (D-052). */

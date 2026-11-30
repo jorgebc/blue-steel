@@ -1,8 +1,6 @@
 package com.bluesteel.application.session;
 
 import static org.assertj.core.api.Assertions.assertThat;
-import static org.assertj.core.api.Assertions.assertThatThrownBy;
-import static org.assertj.core.api.Assertions.catchThrowable;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -26,6 +24,7 @@ import java.time.Instant;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
+import java.util.concurrent.RejectedExecutionException;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -52,9 +51,11 @@ class SessionIngestionEventListenerTest {
 
   @BeforeEach
   void setUp() {
-    when(sessionRepository.claimInitialAttempt(
-            org.mockito.ArgumentMatchers.any(UUID.class),
-            org.mockito.ArgumentMatchers.any(UUID.class)))
+    org.mockito.Mockito.lenient()
+        .when(
+            sessionRepository.claimInitialAttempt(
+                org.mockito.ArgumentMatchers.any(UUID.class),
+                org.mockito.ArgumentMatchers.any(UUID.class)))
         .thenReturn(1);
     org.mockito.Mockito.lenient()
         .when(
@@ -256,7 +257,7 @@ class SessionIngestionEventListenerTest {
   @Test
   @DisplayName(
       "should mark session FAILED with ENTITY_RESOLUTION_FAILED and preserve the original failure")
-  void onSessionSubmitted_entityResolutionThrows_marksFailedAndRethrowsOriginal() {
+  void onSessionSubmitted_entityResolutionThrows_marksFailed() {
     UUID sessionId = UUID.randomUUID();
     UUID campaignId = UUID.randomUUID();
     UUID ownerId = UUID.randomUUID();
@@ -277,10 +278,7 @@ class SessionIngestionEventListenerTest {
     when(extractionPipelineService.run(session, rawText, CONTENT_LANGUAGE)).thenReturn(extraction);
     when(entityResolutionService.run(campaignId, extraction)).thenThrow(resolutionFailure);
 
-    assertThatThrownBy(
-            () ->
-                sut.onSessionSubmitted(new SessionSubmittedEvent(sessionId, campaignId, attemptId)))
-        .isSameAs(resolutionFailure);
+    sut.onSessionSubmitted(new SessionSubmittedEvent(sessionId, campaignId, attemptId));
 
     assertThat(session.status()).isEqualTo(com.bluesteel.domain.session.SessionStatus.FAILED);
     assertThat(session.failureReason()).isEqualTo("ENTITY_RESOLUTION_FAILED");
@@ -291,7 +289,7 @@ class SessionIngestionEventListenerTest {
   @Test
   @DisplayName(
       "should mark session FAILED with CONFLICT_DETECTION_FAILED and preserve the original failure")
-  void onSessionSubmitted_conflictDetectionThrows_marksFailedAndRethrowsOriginal() {
+  void onSessionSubmitted_conflictDetectionThrows_marksFailed() {
     UUID sessionId = UUID.randomUUID();
     UUID campaignId = UUID.randomUUID();
     UUID ownerId = UUID.randomUUID();
@@ -315,10 +313,7 @@ class SessionIngestionEventListenerTest {
     when(conflictDetectionService.run(campaignId, extraction, resolved, CONTENT_LANGUAGE))
         .thenThrow(conflictFailure);
 
-    assertThatThrownBy(
-            () ->
-                sut.onSessionSubmitted(new SessionSubmittedEvent(sessionId, campaignId, attemptId)))
-        .isSameAs(conflictFailure);
+    sut.onSessionSubmitted(new SessionSubmittedEvent(sessionId, campaignId, attemptId));
 
     assertThat(session.status()).isEqualTo(com.bluesteel.domain.session.SessionStatus.FAILED);
     assertThat(session.failureReason()).isEqualTo("CONFLICT_DETECTION_FAILED");
@@ -339,10 +334,7 @@ class SessionIngestionEventListenerTest {
     when(sessionRepository.findById(sessionId)).thenReturn(Optional.of(session));
     when(narrativeBlockRepository.findBySessionId(sessionId)).thenReturn(Optional.empty());
 
-    assertThatThrownBy(
-            () ->
-                sut.onSessionSubmitted(new SessionSubmittedEvent(sessionId, campaignId, attemptId)))
-        .isInstanceOf(IllegalStateException.class);
+    sut.onSessionSubmitted(new SessionSubmittedEvent(sessionId, campaignId, attemptId));
 
     assertThat(session.status()).isEqualTo(com.bluesteel.domain.session.SessionStatus.FAILED);
     assertThat(session.failureReason()).isEqualTo("PIPELINE_DISPATCH_FAILED");
@@ -351,8 +343,8 @@ class SessionIngestionEventListenerTest {
   }
 
   @Test
-  @DisplayName("should report both the original failure and failure-persistence error")
-  void onSessionSubmitted_failurePersistenceThrows_reportsBothFailures() {
+  @DisplayName("should contain pipeline failures when failure persistence also fails")
+  void onSessionSubmitted_failurePersistenceThrows_containsPipelineFailure() {
     UUID sessionId = UUID.randomUUID();
     UUID campaignId = UUID.randomUUID();
     UUID ownerId = UUID.randomUUID();
@@ -377,12 +369,81 @@ class SessionIngestionEventListenerTest {
             sessionId, attemptId, "ENTITY_RESOLUTION_FAILED", "ENTITY_RESOLUTION"))
         .thenThrow(persistenceFailure);
 
-    Throwable thrown =
-        catchThrowable(
-            () ->
-                sut.onSessionSubmitted(
-                    new SessionSubmittedEvent(sessionId, campaignId, attemptId)));
-    assertThat(thrown).isSameAs(persistenceFailure);
-    assertThat(thrown.getSuppressed()).containsExactly(resolutionFailure);
+    sut.onSessionSubmitted(new SessionSubmittedEvent(sessionId, campaignId, attemptId));
+    verify(sessionRepository)
+        .saveFailureAttempt(sessionId, attemptId, "ENTITY_RESOLUTION_FAILED", "ENTITY_RESOLUTION");
+  }
+
+  @Test
+  @DisplayName("should mark only the claimed retry attempt failed when dispatch is rejected")
+  void onSessionSubmitted_retryDispatchRejected_recordsFencedFailure() {
+    UUID sessionId = UUID.randomUUID();
+    UUID campaignId = UUID.randomUUID();
+    UUID ownerId = UUID.randomUUID();
+    UUID attemptId = UUID.randomUUID();
+    SessionIngestionEventListener rejectingListener =
+        new SessionIngestionEventListener(
+            sessionRepository,
+            narrativeBlockRepository,
+            campaignRepository,
+            extractionPipelineService,
+            entityResolutionService,
+            conflictDetectionService,
+            diffGenerationService,
+            task -> {
+              throw new RejectedExecutionException("executor unavailable");
+            });
+
+    rejectingListener.onSessionSubmitted(
+        new SessionSubmittedEvent(sessionId, campaignId, attemptId, true));
+
+    verify(sessionRepository)
+        .saveFailureAttempt(sessionId, attemptId, "PIPELINE_DISPATCH_FAILED", "DISPATCH");
+  }
+
+  @Test
+  @DisplayName("should restart a claimed retry from the retained original narrative")
+  void onSessionSubmitted_claimedRetryLoadsOriginalNarrative() {
+    UUID sessionId = UUID.randomUUID();
+    UUID campaignId = UUID.randomUUID();
+    UUID ownerId = UUID.randomUUID();
+    UUID attemptId = UUID.randomUUID();
+    String rawText = "The original session account remains stored.";
+    Session processing =
+        Session.reconstitute(
+            sessionId,
+            campaignId,
+            ownerId,
+            com.bluesteel.domain.session.SessionStatus.PROCESSING,
+            null,
+            null,
+            null,
+            null,
+            Instant.now(),
+            Instant.now(),
+            2,
+            attemptId,
+            null);
+    NarrativeBlock block =
+        NarrativeBlock.create(UUID.randomUUID(), sessionId, rawText, 10, Instant.now());
+    ExtractionResult extraction =
+        new ExtractionResult(
+            "Original account reprocessed.", List.of(), List.of(), List.of(), List.of());
+
+    when(sessionRepository.findById(sessionId)).thenReturn(Optional.of(processing));
+    when(narrativeBlockRepository.findBySessionId(sessionId)).thenReturn(Optional.of(block));
+    when(campaignRepository.findById(campaignId))
+        .thenReturn(Optional.of(campaign(campaignId, ownerId)));
+    when(extractionPipelineService.run(processing, rawText, CONTENT_LANGUAGE))
+        .thenReturn(extraction);
+    when(entityResolutionService.run(campaignId, extraction)).thenReturn(List.of());
+    when(conflictDetectionService.run(campaignId, extraction, List.of(), CONTENT_LANGUAGE))
+        .thenReturn(List.of());
+
+    sut.onSessionSubmitted(new SessionSubmittedEvent(sessionId, campaignId, attemptId, true));
+
+    verify(extractionPipelineService).run(processing, rawText, CONTENT_LANGUAGE);
+    verify(sessionRepository, org.mockito.Mockito.never())
+        .claimInitialAttempt(sessionId, attemptId);
   }
 }

@@ -22,6 +22,24 @@ interface SessionJpaRepository extends JpaRepository<SessionJpaEntity, UUID> {
   @Modifying
   @Query(
       value =
+          "UPDATE sessions SET status='processing', attempt_count=attempt_count+1, attempt_id=:newAttemptId, failure_reason=NULL, failure_stage=NULL, diff_payload=NULL, updated_at=now() "
+              + "WHERE id=:sessionId AND campaign_id=:campaignId AND status='failed' "
+              + "AND attempt_id IS NOT DISTINCT FROM :expectedAttemptId "
+              + "AND attempt_count=:expectedAttemptCount AND attempt_count < 3 "
+              + "AND failure_reason IS NOT DISTINCT FROM :expectedFailureReason "
+              + "AND (failure_reason IS NULL OR failure_reason NOT IN ('INVALID_INPUT','CONFIGURATION_ERROR'))",
+      nativeQuery = true)
+  int claimRetryAttempt(
+      @Param("sessionId") UUID sessionId,
+      @Param("campaignId") UUID campaignId,
+      @Param("expectedAttemptId") UUID expectedAttemptId,
+      @Param("expectedAttemptCount") int expectedAttemptCount,
+      @Param("expectedFailureReason") String expectedFailureReason,
+      @Param("newAttemptId") UUID newAttemptId);
+
+  @Modifying
+  @Query(
+      value =
           "UPDATE sessions SET status='processing', updated_at=now() "
               + "WHERE id=:sessionId AND status='processing' AND attempt_id=:attemptId",
       nativeQuery = true)

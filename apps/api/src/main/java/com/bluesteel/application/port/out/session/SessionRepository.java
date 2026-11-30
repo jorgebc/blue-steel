@@ -14,6 +14,15 @@ public interface SessionRepository {
   /** Atomically claims PENDING as one initial attempt. */
   int claimInitialAttempt(UUID sessionId, UUID attemptId);
 
+  /** Atomically claims an eligible FAILED row as the next attempt. */
+  int claimRetryAttempt(
+      UUID sessionId,
+      UUID campaignId,
+      UUID expectedAttemptId,
+      int expectedAttemptCount,
+      String expectedFailureReason,
+      UUID newAttemptId);
+
   /** Fenced processing heartbeat/write for the current attempt. */
   int saveProcessingAttempt(UUID sessionId, UUID attemptId);
 

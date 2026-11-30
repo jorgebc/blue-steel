@@ -16,6 +16,10 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -285,6 +289,79 @@ class SessionPersistenceAdapterIT extends TestcontainersPostgresBaseIT {
     assertThat(first + second).isEqualTo(1);
     assertThat(adapter.findById(session.id()).orElseThrow().status())
         .isEqualTo(SessionStatus.PROCESSING);
+  }
+
+  @Test
+  @DisplayName("should allow exactly one concurrent retry claim for a failed session")
+  void duplicateRetryClaims_haveOneWinner() throws Exception {
+    Instant now = Instant.now().truncatedTo(ChronoUnit.MICROS);
+    UUID currentAttemptId = UUID.randomUUID();
+    Session failed =
+        Session.reconstitute(
+            UUID.randomUUID(),
+            campaignId,
+            ownerId,
+            SessionStatus.FAILED,
+            null,
+            "PIPELINE_TIMEOUT",
+            null,
+            null,
+            now,
+            now,
+            1,
+            currentAttemptId,
+            "RECOVERY");
+    adapter.save(failed);
+
+    UUID firstAttemptId = UUID.randomUUID();
+    UUID secondAttemptId = UUID.randomUUID();
+    CountDownLatch ready = new CountDownLatch(2);
+    CountDownLatch start = new CountDownLatch(1);
+    ExecutorService executor = Executors.newFixedThreadPool(2);
+    try {
+      Future<Integer> first =
+          executor.submit(
+              () -> {
+                ready.countDown();
+                start.await();
+                return adapter.claimRetryAttempt(
+                    failed.id(),
+                    campaignId,
+                    currentAttemptId,
+                    1,
+                    "PIPELINE_TIMEOUT",
+                    firstAttemptId);
+              });
+      Future<Integer> second =
+          executor.submit(
+              () -> {
+                ready.countDown();
+                start.await();
+                return adapter.claimRetryAttempt(
+                    failed.id(),
+                    campaignId,
+                    currentAttemptId,
+                    1,
+                    "PIPELINE_TIMEOUT",
+                    secondAttemptId);
+              });
+      ready.await();
+      start.countDown();
+
+      int firstResult = first.get();
+      int secondResult = second.get();
+
+      assertThat(firstResult + secondResult).isEqualTo(1);
+      Session claimed = adapter.findById(failed.id()).orElseThrow();
+      assertThat(claimed.status()).isEqualTo(SessionStatus.PROCESSING);
+      assertThat(claimed.attemptCount()).isEqualTo(2);
+      assertThat(claimed.attemptId()).isIn(firstAttemptId, secondAttemptId);
+      assertThat(claimed.failureReason()).isNull();
+      assertThat(claimed.failureStage()).isNull();
+      assertThat(claimed.diffPayload()).isNull();
+    } finally {
+      executor.shutdownNow();
+    }
   }
 
   private Session committedSession(int sequenceNumber, Instant now) {

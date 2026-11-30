@@ -35,6 +35,24 @@ public class SessionPersistenceAdapter implements SessionRepository {
 
   @Override
   @Transactional
+  public int claimRetryAttempt(
+      UUID sessionId,
+      UUID campaignId,
+      UUID expectedAttemptId,
+      int expectedAttemptCount,
+      String expectedFailureReason,
+      UUID newAttemptId) {
+    return jpaRepository.claimRetryAttempt(
+        sessionId,
+        campaignId,
+        expectedAttemptId,
+        expectedAttemptCount,
+        expectedFailureReason,
+        newAttemptId);
+  }
+
+  @Override
+  @Transactional
   public int saveProcessingAttempt(UUID sessionId, UUID attemptId) {
     return jpaRepository.saveProcessingAttempt(sessionId, attemptId);
   }
