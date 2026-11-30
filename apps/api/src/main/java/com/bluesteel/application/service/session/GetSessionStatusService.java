@@ -7,6 +7,8 @@ import com.bluesteel.application.port.out.session.SessionRepository;
 import com.bluesteel.domain.exception.SessionNotFoundException;
 import com.bluesteel.domain.exception.UnauthorizedException;
 import com.bluesteel.domain.session.Session;
+import com.bluesteel.domain.session.SessionFailurePolicy;
+import com.bluesteel.domain.session.SessionStatus;
 import java.util.UUID;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -41,6 +43,16 @@ public class GetSessionStatusService implements GetSessionStatusUseCase {
             .filter(s -> s.campaignId().equals(campaignId))
             .orElseThrow(() -> new SessionNotFoundException("Session not found: " + sessionId));
 
-    return new SessionStatusView(session.id(), session.status(), session.failureReason(), null);
+    boolean retryable =
+        session.status() == SessionStatus.FAILED
+            && SessionFailurePolicy.isRetryable(session.failureReason(), session.attemptCount());
+    return new SessionStatusView(
+        session.id(),
+        session.status(),
+        session.attemptCount(),
+        SessionFailurePolicy.safeFailureCode(session.failureReason()),
+        SessionFailurePolicy.safeFailureStage(session.failureStage()),
+        retryable,
+        null);
   }
 }

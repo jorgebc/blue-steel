@@ -1,5 +1,6 @@
 package com.bluesteel.application.port.out.session;
 
+import com.bluesteel.application.model.session.DeleteFailedSessionResult;
 import com.bluesteel.domain.session.Session;
 import java.util.List;
 import java.util.Optional;
@@ -11,8 +12,33 @@ public interface SessionRepository {
   /** Persists a new or updated session. */
   void save(Session session);
 
+  /** Atomically claims PENDING as one initial attempt. */
+  int claimInitialAttempt(UUID sessionId, UUID attemptId);
+
+  /** Atomically claims an eligible FAILED row as the next attempt. */
+  int claimRetryAttempt(
+      UUID sessionId,
+      UUID campaignId,
+      UUID expectedAttemptId,
+      int expectedAttemptCount,
+      String expectedFailureReason,
+      UUID newAttemptId);
+
+  /** Fenced processing heartbeat/write for the current attempt. */
+  int saveProcessingAttempt(UUID sessionId, UUID attemptId);
+
+  /** Fenced draft diff write for the current attempt. */
+  int saveDraftAttempt(UUID sessionId, UUID attemptId, String diffPayload);
+
+  /** Fenced failure write for the current attempt. */
+  int saveFailureAttempt(UUID sessionId, UUID attemptId, String failureReason, String failureStage);
+
   /** Returns the session by id, or empty if not found. */
   Optional<Session> findById(UUID id);
+
+  /** Deletes an eligible failed session and its narrative in one guarded transaction. */
+  DeleteFailedSessionResult deleteFailedSession(
+      UUID sessionId, UUID campaignId, UUID currentAttemptId);
 
   /**
    * Returns one offset-paginated page of the campaign's sessions, ordered by sequence number (nulls

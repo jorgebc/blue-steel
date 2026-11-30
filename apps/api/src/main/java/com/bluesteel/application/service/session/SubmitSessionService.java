@@ -96,7 +96,9 @@ public class SubmitSessionService implements SubmitSessionUseCase {
         NarrativeBlock.create(blockId, sessionId, command.summaryText(), estimatedTokens, now);
     narrativeBlockRepository.save(block);
 
-    eventPublisher.publishEvent(new SessionSubmittedEvent(sessionId, command.campaignId()));
+    UUID attemptId = UUID.randomUUID();
+    eventPublisher.publishEvent(
+        new SessionSubmittedEvent(sessionId, command.campaignId(), attemptId));
 
     log.info("Session submitted sessionId={} campaignId={}", sessionId, command.campaignId());
 

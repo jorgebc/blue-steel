@@ -10,17 +10,21 @@ import com.bluesteel.application.model.commit.ResolutionType;
 import com.bluesteel.application.model.commit.UncertainResolution;
 import com.bluesteel.application.model.session.CommitSessionCommand;
 import com.bluesteel.application.model.session.DiffPayload;
+import com.bluesteel.application.model.session.RetrySessionCommand;
+import com.bluesteel.application.model.session.RetrySessionResult;
 import com.bluesteel.application.model.session.SessionDetailView;
 import com.bluesteel.application.model.session.SessionListView;
 import com.bluesteel.application.model.session.SessionStatusView;
 import com.bluesteel.application.model.session.SubmitSessionCommand;
 import com.bluesteel.application.model.session.SubmitSessionResult;
 import com.bluesteel.application.port.in.session.CommitSessionUseCase;
+import com.bluesteel.application.port.in.session.DeleteSessionUseCase;
 import com.bluesteel.application.port.in.session.DiscardSessionUseCase;
 import com.bluesteel.application.port.in.session.GetSessionDetailUseCase;
 import com.bluesteel.application.port.in.session.GetSessionDiffUseCase;
 import com.bluesteel.application.port.in.session.GetSessionStatusUseCase;
 import com.bluesteel.application.port.in.session.ListSessionsUseCase;
+import com.bluesteel.application.port.in.session.RetrySessionUseCase;
 import com.bluesteel.application.port.in.session.SubmitSessionUseCase;
 import jakarta.validation.Valid;
 import java.util.List;
@@ -53,6 +57,8 @@ public class SessionController {
   private final DiscardSessionUseCase discardSessionUseCase;
   private final GetSessionDiffUseCase getSessionDiffUseCase;
   private final CommitSessionUseCase commitSessionUseCase;
+  private final RetrySessionUseCase retrySessionUseCase;
+  private final DeleteSessionUseCase deleteSessionUseCase;
 
   public SessionController(
       SubmitSessionUseCase submitSessionUseCase,
@@ -61,7 +67,9 @@ public class SessionController {
       GetSessionStatusUseCase getSessionStatusUseCase,
       DiscardSessionUseCase discardSessionUseCase,
       GetSessionDiffUseCase getSessionDiffUseCase,
-      CommitSessionUseCase commitSessionUseCase) {
+      CommitSessionUseCase commitSessionUseCase,
+      RetrySessionUseCase retrySessionUseCase,
+      DeleteSessionUseCase deleteSessionUseCase) {
     this.submitSessionUseCase = submitSessionUseCase;
     this.listSessionsUseCase = listSessionsUseCase;
     this.getSessionDetailUseCase = getSessionDetailUseCase;
@@ -69,6 +77,8 @@ public class SessionController {
     this.discardSessionUseCase = discardSessionUseCase;
     this.getSessionDiffUseCase = getSessionDiffUseCase;
     this.commitSessionUseCase = commitSessionUseCase;
+    this.retrySessionUseCase = retrySessionUseCase;
+    this.deleteSessionUseCase = deleteSessionUseCase;
   }
 
   /** Submits a new session narrative; returns 202 Accepted with sessionId and initial status. */
@@ -120,7 +130,10 @@ public class SessionController {
                 view.campaignId(),
                 view.status(),
                 view.sequenceNumber(),
+                view.attemptCount(),
                 view.failureReason(),
+                view.failureStage(),
+                view.retryable(),
                 view.committedAt(),
                 view.createdAt(),
                 view.updatedAt(),
@@ -137,14 +150,34 @@ public class SessionController {
     return ResponseEntity.ok(
         ApiResponse.success(
             new SessionStatusResponse(
-                view.sessionId(), view.status(), view.failureReason(), view.message())));
+                view.sessionId(),
+                view.status(),
+                view.attemptCount(),
+                view.failureReason(),
+                view.failureStage(),
+                view.retryable(),
+                view.message())));
+  }
+
+  /** Retries a failed session from its retained narrative; returns 202 after the claim commits. */
+  @PostMapping("/{sid}/retry")
+  public ResponseEntity<ApiResponse<SessionRetryResponse>> retry(
+      @PathVariable UUID id, @PathVariable UUID sid) {
+    UUID callerId = resolveCallerId();
+    RetrySessionResult result =
+        retrySessionUseCase.retry(new RetrySessionCommand(sid, callerId, id));
+    return ResponseEntity.status(HttpStatus.ACCEPTED)
+        .body(
+            ApiResponse.success(
+                new SessionRetryResponse(
+                    result.sessionId(), result.status(), result.attemptCount())));
   }
 
   /** Discards a draft session (GM only); returns 200 on success. */
   @DeleteMapping("/{sid}")
   public ResponseEntity<ApiResponse<Void>> discard(@PathVariable UUID id, @PathVariable UUID sid) {
     UUID callerId = resolveCallerId();
-    discardSessionUseCase.discard(sid, callerId, id);
+    deleteSessionUseCase.delete(sid, callerId, id);
     return ResponseEntity.ok(ApiResponse.success(null));
   }
 

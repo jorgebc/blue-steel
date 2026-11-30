@@ -1,13 +1,21 @@
 import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { Link, useNavigate, useParams } from 'react-router-dom'
-import { ChevronLeft, History } from 'lucide-react'
-import { useSessions, useDiscardSession } from '@/api/sessions'
+import { ChevronLeft, History, RotateCcw } from 'lucide-react'
+import {
+  useDeleteSession,
+  useDiscardSession,
+  useRetrySession,
+  useSessions,
+  useSessionStatus,
+} from '@/api/sessions'
+import { ApiClientError } from '@/api/client'
 import { useCampaignStore } from '@/store/campaignStore'
 import { InlineBanner } from '@/components/domain/InlineBanner'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { DiscardConfirmOverlay } from './components/DiscardConfirmOverlay'
+import { DeleteFailedSessionConfirmOverlay } from './components/DeleteFailedSessionConfirmOverlay'
 import type { SessionSummary } from '@/types/session'
 
 // ─── Status badge ─────────────────────────────────────────────────────────────
@@ -56,9 +64,18 @@ interface RowProps {
   campaignId: string
   activeRole: string | null
   onDiscard: (sessionId: string) => void
+  onDelete: (sessionId: string) => void
+  onRetryError: (message: string) => void
 }
 
-function SessionRow({ session, campaignId, activeRole, onDiscard }: RowProps) {
+function SessionRow({
+  session,
+  campaignId,
+  activeRole,
+  onDiscard,
+  onDelete,
+  onRetryError,
+}: RowProps) {
   const { t } = useTranslation()
   const date = session.committedAt ?? session.createdAt
   const formatted = new Date(date).toLocaleDateString(undefined, {
@@ -69,6 +86,26 @@ function SessionRow({ session, campaignId, activeRole, onDiscard }: RowProps) {
   const isDraft = session.status === 'DRAFT'
   const canEditDraft = isDraft && (activeRole === 'gm' || activeRole === 'editor')
   const canDiscard = canEditDraft
+  const isFailed = session.status === 'FAILED'
+  const { data: failedStatus } = useSessionStatus(campaignId, session.sessionId, isFailed)
+  const { mutate: retry, isPending: isRetrying } = useRetrySession(campaignId, session.sessionId)
+  const retryDisabled =
+    !isFailed ||
+    activeRole !== 'gm' ||
+    failedStatus?.retryable !== true ||
+    (failedStatus?.attemptCount ?? 3) >= 3
+
+  function handleRetry() {
+    retry(undefined, {
+      onError: (error) => {
+        if (error instanceof ApiClientError) {
+          onRetryError(t('input.sessionFailure.retryError'))
+        } else {
+          onRetryError(t('input.sessionFailure.retryError'))
+        }
+      },
+    })
+  }
 
   return (
     <div className="flex items-center gap-4 rounded-2xl border border-border bg-surface p-4 shadow-sm transition-shadow duration-200 hover:shadow-md">
@@ -77,7 +114,9 @@ function SessionRow({ session, campaignId, activeRole, onDiscard }: RowProps) {
         className="flex flex-1 items-center gap-4 rounded-lg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
       >
         <span className="w-6 shrink-0 text-center text-sm font-medium text-muted-foreground">
-          #{session.sequenceNumber}
+          {session.sequenceNumber === null
+            ? t('input.sessionFailure.sequenceUnavailable')
+            : `#${session.sequenceNumber}`}
         </span>
         <div className="flex flex-1 flex-col gap-1">
           <StatusBadge status={session.status} />
@@ -103,6 +142,37 @@ function SessionRow({ session, campaignId, activeRole, onDiscard }: RowProps) {
             {t('sessions.discard')}
           </Button>
         )}
+        {isFailed && activeRole === 'gm' && (
+          <Button
+            type="button"
+            variant="outline"
+            onClick={handleRetry}
+            disabled={retryDisabled || isRetrying}
+            aria-disabled={retryDisabled || isRetrying}
+            title={
+              retryDisabled
+                ? failedStatus
+                  ? failedStatus.attemptCount >= 3
+                    ? t('input.sessionFailure.retryLimit')
+                    : t('input.sessionFailure.failure.nonRetryable')
+                  : t('input.sessionFailure.retryError')
+                : undefined
+            }
+          >
+            <RotateCcw className="mr-2 h-4 w-4" aria-hidden />
+            {isRetrying ? t('input.sessionFailure.retryPending') : t('input.sessionFailure.retry')}
+          </Button>
+        )}
+        {isFailed && activeRole === 'gm' && (
+          <Button
+            type="button"
+            variant="outline"
+            onClick={() => onDelete(session.sessionId)}
+            className="border-red-300 text-red-700 hover:bg-red-50 dark:border-red-900 dark:text-red-400 dark:hover:bg-red-950/40"
+          >
+            {t('common.delete')}
+          </Button>
+        )}
       </div>
     </div>
   )
@@ -124,9 +194,16 @@ export function SessionsListPage() {
 
   const [discardId, setDiscardId] = useState<string | null>(null)
   const [discardError, setDiscardError] = useState(false)
+  const [retryError, setRetryError] = useState<string | null>(null)
+  const [deleteId, setDeleteId] = useState<string | null>(null)
+  const [deleteError, setDeleteError] = useState<string | null>(null)
   const { mutate: doDiscard, isPending: isDiscarding } = useDiscardSession(
     campaignId ?? '',
     discardId ?? ''
+  )
+  const { mutate: doDelete, isPending: isDeleting } = useDeleteSession(
+    campaignId ?? '',
+    deleteId ?? ''
   )
 
   function handleDiscardConfirm() {
@@ -140,6 +217,26 @@ export function SessionsListPage() {
       },
     })
   }
+
+  function handleDeleteConfirm() {
+    setDeleteError(null)
+    doDelete(undefined, {
+      onSuccess: () => setDeleteId(null),
+      onError: (error) => {
+        setDeleteId(null)
+        if (
+          error instanceof ApiClientError &&
+          error.errors.some((item) => item.code === 'SESSION_DELETE_BLOCKED')
+        ) {
+          setDeleteError(t('input.sessionFailure.deleteBlocked'))
+        } else {
+          setDeleteError(t('input.sessionFailure.deleteError'))
+        }
+      },
+    })
+  }
+
+  const deleteSession = sessions?.find((session) => session.sessionId === deleteId)
 
   return (
     <main className="mx-auto max-w-3xl p-8">
@@ -167,6 +264,19 @@ export function SessionsListPage() {
             variant="error"
             message={t('sessions.discardError')}
             onDismiss={() => setDiscardError(false)}
+          />
+        </div>
+      )}
+
+      {(retryError || deleteError) && (
+        <div className="mb-4">
+          <InlineBanner
+            variant="error"
+            message={retryError ?? deleteError ?? ''}
+            onDismiss={() => {
+              setRetryError(null)
+              setDeleteError(null)
+            }}
           />
         </div>
       )}
@@ -202,6 +312,8 @@ export function SessionsListPage() {
               campaignId={campaignId ?? ''}
               activeRole={activeRole}
               onDiscard={setDiscardId}
+              onDelete={setDeleteId}
+              onRetryError={setRetryError}
             />
           ))}
         </div>
@@ -212,6 +324,13 @@ export function SessionsListPage() {
         onClose={() => setDiscardId(null)}
         onConfirm={handleDiscardConfirm}
         isPending={isDiscarding}
+      />
+      <DeleteFailedSessionConfirmOverlay
+        open={deleteId !== null}
+        onClose={() => setDeleteId(null)}
+        onConfirm={handleDeleteConfirm}
+        isPending={isDeleting}
+        sequenceNumber={deleteSession?.sequenceNumber ?? null}
       />
     </main>
   )

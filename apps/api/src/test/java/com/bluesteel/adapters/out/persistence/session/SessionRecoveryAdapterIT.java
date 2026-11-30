@@ -27,22 +27,24 @@ class SessionRecoveryAdapterIT extends TestcontainersPostgresBaseIT {
     UUID oldSessionId = UUID.randomUUID();
     jdbcTemplate.update(
         """
-        INSERT INTO sessions (id, campaign_id, owner_id, status, created_at, updated_at)
-        VALUES (?, ?, ?, 'processing', now() - interval '30 minutes', now() - interval '30 minutes')
+        INSERT INTO sessions (id, campaign_id, owner_id, status, attempt_count, attempt_id, created_at, updated_at)
+        VALUES (?, ?, ?, 'processing', 1, ?, now() - interval '30 minutes', now() - interval '30 minutes')
         """,
         oldSessionId,
         campaignId1,
-        userId);
+        userId,
+        UUID.randomUUID());
 
     UUID recentSessionId = UUID.randomUUID();
     jdbcTemplate.update(
         """
-        INSERT INTO sessions (id, campaign_id, owner_id, status, created_at, updated_at)
-        VALUES (?, ?, ?, 'processing', now(), now())
+        INSERT INTO sessions (id, campaign_id, owner_id, status, attempt_count, attempt_id, created_at, updated_at)
+        VALUES (?, ?, ?, 'processing', 1, ?, now(), now())
         """,
         recentSessionId,
         campaignId2,
-        userId);
+        userId,
+        UUID.randomUUID());
 
     int count = adapter.recoverTimedOutSessions(10);
 
@@ -64,6 +66,72 @@ class SessionRecoveryAdapterIT extends TestcontainersPostgresBaseIT {
   void recoverTimedOutSessions_noTimedOutSessions_returnsZero() {
     int count = adapter.recoverTimedOutSessions(10);
     assertThat(count).isGreaterThanOrEqualTo(0);
+  }
+
+  @Test
+  @DisplayName("should fence a timed-out attempt so retry starts with a new attempt")
+  void timeoutThenRetry_oldAttemptCannotWriteToNewAttempt() {
+    UUID userId = insertUser();
+    UUID campaignId = insertCampaign(userId);
+    UUID oldAttemptId = UUID.randomUUID();
+    UUID sessionId = UUID.randomUUID();
+    jdbcTemplate.update(
+        """
+        INSERT INTO sessions
+          (id, campaign_id, owner_id, status, attempt_count, attempt_id,
+           created_at, updated_at)
+        VALUES (?, ?, ?, 'processing', 1, ?, now() - interval '30 minutes',
+                now() - interval '30 minutes')
+        """,
+        sessionId,
+        campaignId,
+        userId,
+        oldAttemptId);
+
+    assertThat(adapter.recoverTimedOutSessions(10)).isEqualTo(1);
+    UUID newAttemptId = UUID.randomUUID();
+    int claimed =
+        jdbcTemplate.update(
+            """
+            UPDATE sessions
+            SET status = 'processing',
+                attempt_count = attempt_count + 1,
+                attempt_id = ?,
+                failure_reason = NULL,
+                failure_stage = NULL,
+                diff_payload = NULL,
+                updated_at = now()
+            WHERE id = ?
+              AND status = 'failed'
+              AND attempt_count = 1
+              AND attempt_id = ?
+              AND failure_reason = 'PIPELINE_TIMEOUT'
+            """,
+            newAttemptId,
+            sessionId,
+            oldAttemptId);
+    assertThat(claimed).isEqualTo(1);
+
+    int oldFailure =
+        jdbcTemplate.update(
+            """
+            UPDATE sessions
+            SET status = 'failed', failure_reason = 'PIPELINE_TIMEOUT',
+                failure_stage = 'RECOVERY', updated_at = now()
+            WHERE id = ? AND status = 'processing' AND attempt_id = ?
+            """,
+            sessionId,
+            oldAttemptId);
+    assertThat(oldFailure).isZero();
+
+    Map<String, Object> row =
+        jdbcTemplate.queryForMap(
+            "SELECT status, attempt_count, attempt_id, failure_reason FROM sessions WHERE id = ?",
+            sessionId);
+    assertThat(row.get("status")).isEqualTo("processing");
+    assertThat(row.get("attempt_count")).isEqualTo(2);
+    assertThat(row.get("attempt_id")).isEqualTo(newAttemptId);
+    assertThat(row.get("failure_reason")).isNull();
   }
 
   private UUID insertUser() {

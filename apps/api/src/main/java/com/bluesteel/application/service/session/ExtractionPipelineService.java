@@ -30,13 +30,20 @@ public class ExtractionPipelineService {
 
   /**
    * Runs the extraction stage. Transitions the session to {@code PROCESSING} on entry and returns
-   * the {@link ExtractionResult} on success. On any exception, transitions the session to {@code
-   * FAILED} with reason {@code EXTRACTION_FAILED} and rethrows.
+   * the {@link ExtractionResult} on success. The event listener records failures and is the single
+   * failure-persistence owner.
    */
   public ExtractionResult run(Session session, String rawSummaryText, String contentLanguage) {
     log.info("Starting extraction stage session_id={}", session.id());
-    session.startProcessing();
-    sessionRepository.save(session);
+    if (session.attemptId() == null) {
+      session.startProcessing();
+      sessionRepository.save(session);
+    } else {
+      int updated = sessionRepository.saveProcessingAttempt(session.id(), session.attemptId());
+      if (updated != 1) {
+        throw new IllegalStateException("Session processing write was stale or deleted");
+      }
+    }
 
     MDC.put("session_id", session.id().toString());
     MDC.put("user_id", session.ownerId().toString());
@@ -45,9 +52,7 @@ public class ExtractionPipelineService {
       log.info("Extraction complete session_id={}", session.id());
       return result;
     } catch (Exception e) {
-      session.markFailed("EXTRACTION_FAILED");
-      sessionRepository.save(session);
-      log.error("Extraction failed session_id={} reason=EXTRACTION_FAILED", session.id(), e);
+      log.error("Extraction failed session_id={}", session.id(), e);
       throw e;
     } finally {
       MDC.remove("session_id");

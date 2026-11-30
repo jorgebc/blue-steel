@@ -172,6 +172,26 @@ class CampaignExportReadAdapterIT extends TestcontainersPostgresBaseIT {
             });
   }
 
+  @Test
+  @DisplayName("should omit a physically deleted failed session from campaign sessions")
+  void readSessions_deletedFailedSession_isAbsent() {
+    UUID failedSessionId = UUID.randomUUID();
+    jdbcTemplate.update(
+        """
+        INSERT INTO sessions
+          (id, campaign_id, owner_id, status, sequence_number, created_at, updated_at)
+        VALUES (?, ?, ?, 'failed', NULL, now(), now())
+        """,
+        failedSessionId,
+        campaignId,
+        userId);
+    jdbcTemplate.update("DELETE FROM sessions WHERE id = ?", failedSessionId);
+
+    assertThat(sut.readSessions(campaignId))
+        .extracting(ArchivedSession::id)
+        .doesNotContain(failedSessionId);
+  }
+
   // -------------------------------------------------------------------------
   // Helpers
   // -------------------------------------------------------------------------

@@ -11,6 +11,8 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 
 import com.bluesteel.BlueSteelApplication;
 import com.bluesteel.application.model.session.DiffPayload;
+import com.bluesteel.application.model.session.RetrySessionCommand;
+import com.bluesteel.application.model.session.RetrySessionResult;
 import com.bluesteel.application.model.session.SessionDetailView;
 import com.bluesteel.application.model.session.SessionListView;
 import com.bluesteel.application.model.session.SessionStatusView;
@@ -28,11 +30,13 @@ import com.bluesteel.application.port.in.campaign.ListCampaignsUseCase;
 import com.bluesteel.application.port.in.campaign.RemoveMemberUseCase;
 import com.bluesteel.application.port.in.health.CheckHealthUseCase;
 import com.bluesteel.application.port.in.session.CommitSessionUseCase;
+import com.bluesteel.application.port.in.session.DeleteSessionUseCase;
 import com.bluesteel.application.port.in.session.DiscardSessionUseCase;
 import com.bluesteel.application.port.in.session.GetSessionDetailUseCase;
 import com.bluesteel.application.port.in.session.GetSessionDiffUseCase;
 import com.bluesteel.application.port.in.session.GetSessionStatusUseCase;
 import com.bluesteel.application.port.in.session.ListSessionsUseCase;
+import com.bluesteel.application.port.in.session.RetrySessionUseCase;
 import com.bluesteel.application.port.in.session.SubmitSessionUseCase;
 import com.bluesteel.application.port.in.user.AdminBootstrapUseCase;
 import com.bluesteel.application.port.in.user.ChangePasswordUseCase;
@@ -41,8 +45,11 @@ import com.bluesteel.application.port.in.user.InvitePlatformUserUseCase;
 import com.bluesteel.application.port.in.user.SearchUsersUseCase;
 import com.bluesteel.domain.exception.ActiveSessionExistsException;
 import com.bluesteel.domain.exception.CommitValidationException;
-import com.bluesteel.domain.exception.InvalidSessionStateTransitionException;
+import com.bluesteel.domain.exception.SessionDeleteBlockedException;
+import com.bluesteel.domain.exception.SessionDeletePreconditionException;
 import com.bluesteel.domain.exception.SessionNotFoundException;
+import com.bluesteel.domain.exception.SessionRetryInProgressException;
+import com.bluesteel.domain.exception.SessionRetryPreconditionException;
 import com.bluesteel.domain.exception.UnauthorizedException;
 import com.bluesteel.domain.session.SessionStatus;
 import java.time.Instant;
@@ -97,8 +104,10 @@ class SessionControllerTest {
   @MockitoBean private GetSessionDetailUseCase getSessionDetailUseCase;
   @MockitoBean private GetSessionStatusUseCase getSessionStatusUseCase;
   @MockitoBean private DiscardSessionUseCase discardSessionUseCase;
+  @MockitoBean private DeleteSessionUseCase deleteSessionUseCase;
   @MockitoBean private GetSessionDiffUseCase getSessionDiffUseCase;
   @MockitoBean private CommitSessionUseCase commitSessionUseCase;
+  @MockitoBean private RetrySessionUseCase retrySessionUseCase;
 
   @Autowired private WebApplicationContext context;
 
@@ -200,7 +209,8 @@ class SessionControllerTest {
   @WithMockUser(username = "00000000-0000-0000-0000-000000000001", roles = "USER")
   void getStatus_validSession_returns200() throws Exception {
     SessionStatusView view =
-        new SessionStatusView(SESSION_ID, SessionStatus.FAILED, "PIPELINE_NOT_IMPLEMENTED", null);
+        new SessionStatusView(
+            SESSION_ID, SessionStatus.FAILED, 1, "EXTRACTION_FAILED", "EXTRACTION", true, null);
     when(getSessionStatusUseCase.getStatus(SESSION_ID, CALLER_ID, CAMPAIGN_ID)).thenReturn(view);
 
     mockMvc
@@ -208,7 +218,11 @@ class SessionControllerTest {
         .andExpect(status().isOk())
         .andExpect(jsonPath("$.data.sessionId").value(SESSION_ID.toString()))
         .andExpect(jsonPath("$.data.status").value("FAILED"))
-        .andExpect(jsonPath("$.data.failureReason").value("PIPELINE_NOT_IMPLEMENTED"));
+        .andExpect(jsonPath("$.data.failureReason").value("EXTRACTION_FAILED"))
+        .andExpect(jsonPath("$.data.failureStage").value("EXTRACTION"))
+        .andExpect(jsonPath("$.data.attemptCount").value(1))
+        .andExpect(jsonPath("$.data.retryable").value(true))
+        .andExpect(jsonPath("$.data.attemptId").doesNotExist());
   }
 
   @Test
@@ -225,6 +239,119 @@ class SessionControllerTest {
   }
 
   @Test
+  @DisplayName("should return 202 with retry status and attempt count without attempt UUID")
+  @WithMockUser(username = "00000000-0000-0000-0000-000000000001", roles = "USER")
+  void retry_validRequest_returns202WithoutAttemptId() throws Exception {
+    when(retrySessionUseCase.retry(new RetrySessionCommand(SESSION_ID, CALLER_ID, CAMPAIGN_ID)))
+        .thenReturn(new RetrySessionResult(SESSION_ID, SessionStatus.PROCESSING, 2));
+
+    mockMvc
+        .perform(post("/api/v1/campaigns/{id}/sessions/{sid}/retry", CAMPAIGN_ID, SESSION_ID))
+        .andExpect(status().isAccepted())
+        .andExpect(jsonPath("$.data.sessionId").value(SESSION_ID.toString()))
+        .andExpect(jsonPath("$.data.status").value("PROCESSING"))
+        .andExpect(jsonPath("$.data.attemptCount").value(2))
+        .andExpect(jsonPath("$.data.attemptId").doesNotExist());
+  }
+
+  @Test
+  @DisplayName("should return 403 when retry is not authorized")
+  @WithMockUser(username = "00000000-0000-0000-0000-000000000001", roles = "USER")
+  void retry_unauthorized_returns403() throws Exception {
+    when(retrySessionUseCase.retry(new RetrySessionCommand(SESSION_ID, CALLER_ID, CAMPAIGN_ID)))
+        .thenThrow(new UnauthorizedException("Only GMs may retry failed sessions"));
+
+    mockMvc
+        .perform(post("/api/v1/campaigns/{id}/sessions/{sid}/retry", CAMPAIGN_ID, SESSION_ID))
+        .andExpect(status().isForbidden())
+        .andExpect(jsonPath("$.errors[0].code").value("FORBIDDEN"));
+  }
+
+  @Test
+  @DisplayName("should return 404 when retry session is missing or belongs to another campaign")
+  @WithMockUser(username = "00000000-0000-0000-0000-000000000001", roles = "USER")
+  void retry_sessionNotFound_returns404() throws Exception {
+    when(retrySessionUseCase.retry(new RetrySessionCommand(SESSION_ID, CALLER_ID, CAMPAIGN_ID)))
+        .thenThrow(new SessionNotFoundException("Session not found"));
+
+    mockMvc
+        .perform(post("/api/v1/campaigns/{id}/sessions/{sid}/retry", CAMPAIGN_ID, SESSION_ID))
+        .andExpect(status().isNotFound())
+        .andExpect(jsonPath("$.errors[0].code").value("SESSION_NOT_FOUND"));
+  }
+
+  @Test
+  @DisplayName("should return 409 when another session is active in the campaign")
+  @WithMockUser(username = "00000000-0000-0000-0000-000000000001", roles = "USER")
+  void retry_activeSessionExists_returns409() throws Exception {
+    when(retrySessionUseCase.retry(new RetrySessionCommand(SESSION_ID, CALLER_ID, CAMPAIGN_ID)))
+        .thenThrow(new ActiveSessionExistsException(null));
+
+    mockMvc
+        .perform(post("/api/v1/campaigns/{id}/sessions/{sid}/retry", CAMPAIGN_ID, SESSION_ID))
+        .andExpect(status().isConflict())
+        .andExpect(jsonPath("$.errors[0].code").value("ACTIVE_SESSION_EXISTS"));
+  }
+
+  @Test
+  @DisplayName("should return 409 when another retry attempt is already in progress")
+  @WithMockUser(username = "00000000-0000-0000-0000-000000000001", roles = "USER")
+  void retry_attemptInProgress_returns409() throws Exception {
+    when(retrySessionUseCase.retry(new RetrySessionCommand(SESSION_ID, CALLER_ID, CAMPAIGN_ID)))
+        .thenThrow(new SessionRetryInProgressException());
+
+    mockMvc
+        .perform(post("/api/v1/campaigns/{id}/sessions/{sid}/retry", CAMPAIGN_ID, SESSION_ID))
+        .andExpect(status().isConflict())
+        .andExpect(jsonPath("$.errors[0].code").value("SESSION_ATTEMPT_IN_PROGRESS"));
+  }
+
+  @Test
+  @DisplayName("should return 422 when the session status is not retryable")
+  @WithMockUser(username = "00000000-0000-0000-0000-000000000001", roles = "USER")
+  void retry_invalidStatus_returns422() throws Exception {
+    when(retrySessionUseCase.retry(new RetrySessionCommand(SESSION_ID, CALLER_ID, CAMPAIGN_ID)))
+        .thenThrow(
+            new SessionRetryPreconditionException(
+                "SESSION_INVALID_STATUS", "Only failed sessions may be retried"));
+
+    mockMvc
+        .perform(post("/api/v1/campaigns/{id}/sessions/{sid}/retry", CAMPAIGN_ID, SESSION_ID))
+        .andExpect(status().isUnprocessableEntity())
+        .andExpect(jsonPath("$.errors[0].code").value("SESSION_INVALID_STATUS"));
+  }
+
+  @Test
+  @DisplayName("should return 422 when the retry attempt cap is reached")
+  @WithMockUser(username = "00000000-0000-0000-0000-000000000001", roles = "USER")
+  void retry_limitReached_returns422() throws Exception {
+    when(retrySessionUseCase.retry(new RetrySessionCommand(SESSION_ID, CALLER_ID, CAMPAIGN_ID)))
+        .thenThrow(
+            new SessionRetryPreconditionException(
+                "SESSION_RETRY_LIMIT_REACHED", "The session has reached its retry limit"));
+
+    mockMvc
+        .perform(post("/api/v1/campaigns/{id}/sessions/{sid}/retry", CAMPAIGN_ID, SESSION_ID))
+        .andExpect(status().isUnprocessableEntity())
+        .andExpect(jsonPath("$.errors[0].code").value("SESSION_RETRY_LIMIT_REACHED"));
+  }
+
+  @Test
+  @DisplayName("should return 422 when the stored failure is permanent")
+  @WithMockUser(username = "00000000-0000-0000-0000-000000000001", roles = "USER")
+  void retry_nonRetryable_returns422() throws Exception {
+    when(retrySessionUseCase.retry(new RetrySessionCommand(SESSION_ID, CALLER_ID, CAMPAIGN_ID)))
+        .thenThrow(
+            new SessionRetryPreconditionException(
+                "SESSION_NOT_RETRYABLE", "This session failure cannot be retried"));
+
+    mockMvc
+        .perform(post("/api/v1/campaigns/{id}/sessions/{sid}/retry", CAMPAIGN_ID, SESSION_ID))
+        .andExpect(status().isUnprocessableEntity())
+        .andExpect(jsonPath("$.errors[0].code").value("SESSION_NOT_RETRYABLE"));
+  }
+
+  @Test
   @DisplayName("should return 200 when GM discards a draft session")
   @WithMockUser(username = "00000000-0000-0000-0000-000000000001", roles = "USER")
   void discard_gmWithDraftSession_returns200() throws Exception {
@@ -234,17 +361,19 @@ class SessionControllerTest {
   }
 
   @Test
-  @DisplayName("should return 409 when session is not in DRAFT status on discard")
+  @DisplayName("should return 422 when session is in an unsupported status")
   @WithMockUser(username = "00000000-0000-0000-0000-000000000001", roles = "USER")
-  void discard_sessionNotDraft_returns409() throws Exception {
-    doThrow(new InvalidSessionStateTransitionException("discard requires DRAFT but was FAILED"))
-        .when(discardSessionUseCase)
-        .discard(SESSION_ID, CALLER_ID, CAMPAIGN_ID);
+  void discard_sessionNotDraft_returns422() throws Exception {
+    doThrow(
+            new SessionDeletePreconditionException(
+                "SESSION_INVALID_STATUS", "Only draft or failed sessions may be deleted"))
+        .when(deleteSessionUseCase)
+        .delete(SESSION_ID, CALLER_ID, CAMPAIGN_ID);
 
     mockMvc
         .perform(delete("/api/v1/campaigns/{id}/sessions/{sid}", CAMPAIGN_ID, SESSION_ID))
-        .andExpect(status().isConflict())
-        .andExpect(jsonPath("$.errors[0].code").value("INVALID_SESSION_STATE"));
+        .andExpect(status().isUnprocessableEntity())
+        .andExpect(jsonPath("$.errors[0].code").value("SESSION_INVALID_STATUS"));
   }
 
   @Test
@@ -252,13 +381,43 @@ class SessionControllerTest {
   @WithMockUser(username = "00000000-0000-0000-0000-000000000001", roles = "USER")
   void discard_sessionNotFound_returns404() throws Exception {
     doThrow(new SessionNotFoundException("Session not found: " + SESSION_ID))
-        .when(discardSessionUseCase)
-        .discard(SESSION_ID, CALLER_ID, CAMPAIGN_ID);
+        .when(deleteSessionUseCase)
+        .delete(SESSION_ID, CALLER_ID, CAMPAIGN_ID);
 
     mockMvc
         .perform(delete("/api/v1/campaigns/{id}/sessions/{sid}", CAMPAIGN_ID, SESSION_ID))
         .andExpect(status().isNotFound())
         .andExpect(jsonPath("$.errors[0].code").value("SESSION_NOT_FOUND"));
+  }
+
+  @Test
+  @DisplayName("should return 409 with SESSION_DELETE_BLOCKED for protected references")
+  @WithMockUser(username = "00000000-0000-0000-0000-000000000001", roles = "USER")
+  void delete_failedSessionProtected_returns409() throws Exception {
+    doThrow(new SessionDeleteBlockedException())
+        .when(deleteSessionUseCase)
+        .delete(SESSION_ID, CALLER_ID, CAMPAIGN_ID);
+
+    mockMvc
+        .perform(delete("/api/v1/campaigns/{id}/sessions/{sid}", CAMPAIGN_ID, SESSION_ID))
+        .andExpect(status().isConflict())
+        .andExpect(jsonPath("$.errors[0].code").value("SESSION_DELETE_BLOCKED"));
+  }
+
+  @Test
+  @DisplayName("should return 422 with SESSION_INVALID_STATUS for unsupported delete states")
+  @WithMockUser(username = "00000000-0000-0000-0000-000000000001", roles = "USER")
+  void delete_unsupportedState_returns422() throws Exception {
+    doThrow(
+            new SessionDeletePreconditionException(
+                "SESSION_INVALID_STATUS", "Only draft or failed sessions may be deleted"))
+        .when(deleteSessionUseCase)
+        .delete(SESSION_ID, CALLER_ID, CAMPAIGN_ID);
+
+    mockMvc
+        .perform(delete("/api/v1/campaigns/{id}/sessions/{sid}", CAMPAIGN_ID, SESSION_ID))
+        .andExpect(status().isUnprocessableEntity())
+        .andExpect(jsonPath("$.errors[0].code").value("SESSION_INVALID_STATUS"));
   }
 
   @Test
@@ -520,7 +679,10 @@ class SessionControllerTest {
             CAMPAIGN_ID,
             SessionStatus.COMMITTED,
             2,
+            1,
             null,
+            null,
+            false,
             Instant.now(),
             Instant.now(),
             Instant.now(),

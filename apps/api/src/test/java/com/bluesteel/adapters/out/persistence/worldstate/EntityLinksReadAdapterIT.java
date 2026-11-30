@@ -161,6 +161,28 @@ class EntityLinksReadAdapterIT extends TestcontainersPostgresBaseIT {
     // here.
   }
 
+  @Test
+  @DisplayName("should omit deleted failed sessions while retaining ordinary entity appearances")
+  void getLinks_deletedFailedSession_neverChangesCommittedAppearances() {
+    UUID failedSessionId = UUID.randomUUID();
+    jdbcTemplate.update(
+        """
+        INSERT INTO sessions
+          (id, campaign_id, owner_id, status, sequence_number, created_at, updated_at)
+        VALUES (?, ?, ?, 'failed', NULL, now(), now())
+        """,
+        failedSessionId,
+        campaignId,
+        userId);
+    jdbcTemplate.update("DELETE FROM sessions WHERE id = ?", failedSessionId);
+
+    EntityLinks links = sut.getLinks("actor", campaignId, aldricId);
+    assertThat(links.appearances())
+        .extracting(SessionSummaryView::sessionId)
+        .containsExactly(session1Id, session2Id)
+        .doesNotContain(failedSessionId);
+  }
+
   // -------------------------------------------------------------------------
   // Helpers
   // -------------------------------------------------------------------------

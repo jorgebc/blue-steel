@@ -5,4 +5,10 @@ import java.util.UUID;
 
 /** Response body for the session status endpoint. */
 public record SessionStatusResponse(
-    UUID sessionId, SessionStatus status, String failureReason, String message) {}
+    UUID sessionId,
+    SessionStatus status,
+    int attemptCount,
+    String failureReason,
+    String failureStage,
+    boolean retryable,
+    String message) {}

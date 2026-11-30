@@ -45,6 +45,15 @@ class SessionJpaEntity {
   @Column(name = "updated_at", nullable = false)
   private Instant updatedAt;
 
+  @Column(name = "attempt_count", nullable = false)
+  private Integer attemptCount;
+
+  @Column(name = "attempt_id")
+  private UUID attemptId;
+
+  @Column(name = "failure_stage")
+  private String failureStage;
+
   protected SessionJpaEntity() {}
 
   SessionJpaEntity(
@@ -57,7 +66,10 @@ class SessionJpaEntity {
       String diffPayload,
       Instant committedAt,
       Instant createdAt,
-      Instant updatedAt) {
+      Instant updatedAt,
+      int attemptCount,
+      UUID attemptId,
+      String failureStage) {
     this.id = id;
     this.campaignId = campaignId;
     this.ownerId = ownerId;
@@ -68,6 +80,9 @@ class SessionJpaEntity {
     this.committedAt = committedAt;
     this.createdAt = createdAt;
     this.updatedAt = updatedAt;
+    this.attemptCount = attemptCount;
+    this.attemptId = attemptId;
+    this.failureStage = failureStage;
   }
 
   UUID getId() {
@@ -108,5 +123,17 @@ class SessionJpaEntity {
 
   Instant getUpdatedAt() {
     return updatedAt;
+  }
+
+  int getAttemptCount() {
+    return attemptCount == null ? 0 : attemptCount;
+  }
+
+  UUID getAttemptId() {
+    return attemptId;
+  }
+
+  String getFailureStage() {
+    return failureStage;
   }
 }

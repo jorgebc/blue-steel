@@ -145,6 +145,9 @@ Narrative continuity requires that the past remain intact. Users must be able to
 - Snapshot-per-session (full copy each time) — rejected as storage-inefficient and query-complex
 - Mutable overwrite — rejected as it destroys history
 
+**F10.1.4 narrow exception:**  
+`FAILED` session submissions are an explicitly bounded exception to the general append-only session record. A GM may permanently delete a campaign-scoped `FAILED` session after current-attempt fencing and a transactionally serialized fail-closed audit proves that no proposal, world-state, embedding, query-citation, or other protected reference exists. The deletion removes only the session and its retained `narrative_blocks` input; it must not null provenance, remove protected references, or rely on cascades to delete world-state or embedding data. `DRAFT` remains `DISCARDED` and committed/discarded session records remain append-only.
+
 ---
 
 ### D-002 — User confirmation required before world state commit
