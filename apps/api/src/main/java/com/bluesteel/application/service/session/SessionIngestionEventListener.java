@@ -20,12 +20,18 @@ import org.springframework.transaction.event.TransactionalEventListener;
 
 /**
  * Async listener that drives a submitted session through the ingestion pipeline. Failures inside
- * each stage service are already handled — this listener is a pure loader and delegator.
+ * stage dispatch and each stage boundary are recorded by this listener before the original pipeline
+ * failure is propagated.
  */
 @Component
 public class SessionIngestionEventListener {
 
   private static final Logger log = LoggerFactory.getLogger(SessionIngestionEventListener.class);
+  private static final String EXTRACTION_FAILED = "EXTRACTION_FAILED";
+  private static final String ENTITY_RESOLUTION_FAILED = "ENTITY_RESOLUTION_FAILED";
+  private static final String CONFLICT_DETECTION_FAILED = "CONFLICT_DETECTION_FAILED";
+  private static final String DIFF_GENERATION_FAILED = "DIFF_GENERATION_FAILED";
+  private static final String PIPELINE_DISPATCH_FAILED = "PIPELINE_DISPATCH_FAILED";
 
   private final SessionRepository sessionRepository;
   private final NarrativeBlockRepository narrativeBlockRepository;
@@ -66,11 +72,15 @@ public class SessionIngestionEventListener {
           } catch (Exception e) {
             log.error(
                 "Execution failed inside pipeline thread for session {}", event.sessionId(), e);
+            if (e instanceof RuntimeException runtimeException) {
+              throw runtimeException;
+            }
+            throw new IllegalStateException("Unhandled pipeline failure", e);
           }
         });
   }
 
-  private void runPipeline(SessionSubmittedEvent event) {
+  private void runPipeline(SessionSubmittedEvent event) throws Exception {
     Session session =
         sessionRepository
             .findById(event.sessionId())
@@ -79,33 +89,89 @@ public class SessionIngestionEventListener {
                     new IllegalStateException(
                         "Session not found for submitted event: " + event.sessionId()));
 
-    NarrativeBlock block =
-        narrativeBlockRepository
-            .findBySessionId(event.sessionId())
-            .orElseThrow(
-                () ->
-                    new IllegalStateException(
-                        "NarrativeBlock not found for session: " + event.sessionId()));
+    NarrativeBlock block;
+    Campaign campaign;
+    try {
+      block =
+          narrativeBlockRepository
+              .findBySessionId(event.sessionId())
+              .orElseThrow(
+                  () ->
+                      new IllegalStateException(
+                          "NarrativeBlock not found for session: " + event.sessionId()));
 
-    Campaign campaign =
-        campaignRepository
-            .findById(session.campaignId())
-            .orElseThrow(
-                () ->
-                    new IllegalStateException(
-                        "Campaign not found for session: " + event.sessionId()));
+      campaign =
+          campaignRepository
+              .findById(session.campaignId())
+              .orElseThrow(
+                  () ->
+                      new IllegalStateException(
+                          "Campaign not found for session: " + event.sessionId()));
+    } catch (Exception e) {
+      log.error("Pipeline dispatch failed before session load sessionId={}", event.sessionId(), e);
+      recordFailure(session, PIPELINE_DISPATCH_FAILED, e);
+      throw e;
+    }
+
     String contentLanguage = campaign.contentLanguage();
 
-    ExtractionResult extractionResult =
-        extractionPipelineService.run(session, block.rawSummaryText(), contentLanguage);
+    ExtractionResult extractionResult;
+    try {
+      extractionResult =
+          extractionPipelineService.run(session, block.rawSummaryText(), contentLanguage);
+    } catch (Exception e) {
+      recordFailure(session, EXTRACTION_FAILED, e);
+      throw e;
+    }
 
-    List<ResolvedEntity> resolved =
-        entityResolutionService.run(session.campaignId(), extractionResult);
+    List<ResolvedEntity> resolved;
+    try {
+      resolved = entityResolutionService.run(session.campaignId(), extractionResult);
+    } catch (Exception e) {
+      recordFailure(session, ENTITY_RESOLUTION_FAILED, e);
+      throw e;
+    }
 
-    List<ConflictWarning> conflicts =
-        conflictDetectionService.run(
-            session.campaignId(), extractionResult, resolved, contentLanguage);
+    List<ConflictWarning> conflicts;
+    try {
+      conflicts =
+          conflictDetectionService.run(
+              session.campaignId(), extractionResult, resolved, contentLanguage);
+    } catch (Exception e) {
+      recordFailure(session, CONFLICT_DETECTION_FAILED, e);
+      throw e;
+    }
 
-    diffGenerationService.run(session, extractionResult, resolved, conflicts);
+    try {
+      diffGenerationService.run(session, extractionResult, resolved, conflicts);
+    } catch (Exception e) {
+      recordFailure(session, DIFF_GENERATION_FAILED, e);
+      throw e;
+    }
+  }
+
+  private void recordFailure(Session session, String failureCode, Exception originalFailure)
+      throws Exception {
+    try {
+      session.markFailed(failureCode);
+      sessionRepository.save(session);
+    } catch (Exception persistenceFailure) {
+      persistenceFailure.addSuppressed(originalFailure);
+      log.error(
+          "Failed to persist pipeline failure sessionId={} failureCode={} "
+              + "pipelineFailure={} persistenceFailure={}",
+          session.id(),
+          failureCode,
+          originalFailure.getClass().getName(),
+          persistenceFailure.getClass().getName(),
+          persistenceFailure);
+      throw persistenceFailure;
+    }
+    log.error(
+        "Pipeline stage failed sessionId={} failureCode={}",
+        session.id(),
+        failureCode,
+        originalFailure);
+    throw originalFailure;
   }
 }

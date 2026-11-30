@@ -70,8 +70,8 @@ class ExtractionPipelineServiceTest {
   }
 
   @Test
-  @DisplayName("should mark session FAILED with EXTRACTION_FAILED and rethrow when port throws")
-  void run_portThrows_marksSessionFailedAndRethrows() {
+  @DisplayName("should rethrow the original port failure without recording it as a second owner")
+  void run_portThrows_rethrowsOriginalWithoutRecordingFailure() {
     Session session =
         Session.create(UUID.randomUUID(), UUID.randomUUID(), UUID.randomUUID(), Instant.now());
     RuntimeException portError = new RuntimeException("LLM error");
@@ -81,11 +81,10 @@ class ExtractionPipelineServiceTest {
 
     assertThatThrownBy(() -> sut.run(session, rawText, "en")).isSameAs(portError);
 
-    assertThat(session.status()).isEqualTo(SessionStatus.FAILED);
-    assertThat(session.failureReason()).isEqualTo("EXTRACTION_FAILED");
+    assertThat(session.status()).isEqualTo(SessionStatus.PROCESSING);
+    assertThat(session.failureReason()).isNull();
     verify(narrativeExtractionPort).extract(rawText, "en");
-    // Session was saved twice: once after startProcessing, once after markFailed
-    verify(sessionRepository, org.mockito.Mockito.times(2)).save(session);
+    verify(sessionRepository).save(session);
   }
 
   @Test

@@ -1,6 +1,9 @@
 package com.bluesteel.application.session;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.assertj.core.api.Assertions.catchThrowable;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -191,7 +194,8 @@ class SessionIngestionEventListenerTest {
   @Test
   @DisplayName(
       "should invoke DiffGenerationService with session, extraction output, resolved entities, and conflicts after conflict detection")
-  void onSessionSubmitted_delegatesToDiffGenerationServiceAfterConflictDetection() {
+  void onSessionSubmitted_delegatesToDiffGenerationServiceAfterConflictDetection()
+      throws Exception {
     UUID sessionId = UUID.randomUUID();
     UUID campaignId = UUID.randomUUID();
     UUID ownerId = UUID.randomUUID();
@@ -236,5 +240,123 @@ class SessionIngestionEventListenerTest {
     assertThat(extractionCaptor.getValue()).isSameAs(extractionResult);
     assertThat(resolvedCaptor.getValue()).containsExactly(resolved);
     assertThat(conflictsCaptor.getValue()).containsExactly(conflict);
+  }
+
+  @Test
+  @DisplayName(
+      "should mark session FAILED with ENTITY_RESOLUTION_FAILED and preserve the original failure")
+  void onSessionSubmitted_entityResolutionThrows_marksFailedAndRethrowsOriginal() {
+    UUID sessionId = UUID.randomUUID();
+    UUID campaignId = UUID.randomUUID();
+    UUID ownerId = UUID.randomUUID();
+    String rawText = "Mira entered the hall.";
+
+    Session session = Session.create(sessionId, campaignId, ownerId, Instant.now());
+    NarrativeBlock block =
+        NarrativeBlock.create(UUID.randomUUID(), sessionId, rawText, 10, Instant.now());
+    ExtractionResult extraction =
+        new ExtractionResult("Mira entered.", List.of(), List.of(), List.of(), List.of());
+    RuntimeException resolutionFailure = new RuntimeException("Resolution provider unavailable");
+
+    when(sessionRepository.findById(sessionId)).thenReturn(Optional.of(session));
+    when(narrativeBlockRepository.findBySessionId(sessionId)).thenReturn(Optional.of(block));
+    when(campaignRepository.findById(campaignId))
+        .thenReturn(Optional.of(campaign(campaignId, ownerId)));
+    when(extractionPipelineService.run(session, rawText, CONTENT_LANGUAGE)).thenReturn(extraction);
+    when(entityResolutionService.run(campaignId, extraction)).thenThrow(resolutionFailure);
+
+    assertThatThrownBy(
+            () -> sut.onSessionSubmitted(new SessionSubmittedEvent(sessionId, campaignId)))
+        .isSameAs(resolutionFailure);
+
+    assertThat(session.status()).isEqualTo(com.bluesteel.domain.session.SessionStatus.FAILED);
+    assertThat(session.failureReason()).isEqualTo("ENTITY_RESOLUTION_FAILED");
+    verify(sessionRepository).save(session);
+  }
+
+  @Test
+  @DisplayName(
+      "should mark session FAILED with CONFLICT_DETECTION_FAILED and preserve the original failure")
+  void onSessionSubmitted_conflictDetectionThrows_marksFailedAndRethrowsOriginal() {
+    UUID sessionId = UUID.randomUUID();
+    UUID campaignId = UUID.randomUUID();
+    UUID ownerId = UUID.randomUUID();
+    String rawText = "The queen refused the decree.";
+
+    Session session = Session.create(sessionId, campaignId, ownerId, Instant.now());
+    NarrativeBlock block =
+        NarrativeBlock.create(UUID.randomUUID(), sessionId, rawText, 10, Instant.now());
+    ExtractionResult extraction =
+        new ExtractionResult("The decree was refused.", List.of(), List.of(), List.of(), List.of());
+    List<ResolvedEntity> resolved = List.of();
+    RuntimeException conflictFailure = new RuntimeException("Conflict provider unavailable");
+
+    when(sessionRepository.findById(sessionId)).thenReturn(Optional.of(session));
+    when(narrativeBlockRepository.findBySessionId(sessionId)).thenReturn(Optional.of(block));
+    when(campaignRepository.findById(campaignId))
+        .thenReturn(Optional.of(campaign(campaignId, ownerId)));
+    when(extractionPipelineService.run(session, rawText, CONTENT_LANGUAGE)).thenReturn(extraction);
+    when(entityResolutionService.run(campaignId, extraction)).thenReturn(resolved);
+    when(conflictDetectionService.run(campaignId, extraction, resolved, CONTENT_LANGUAGE))
+        .thenThrow(conflictFailure);
+
+    assertThatThrownBy(
+            () -> sut.onSessionSubmitted(new SessionSubmittedEvent(sessionId, campaignId)))
+        .isSameAs(conflictFailure);
+
+    assertThat(session.status()).isEqualTo(com.bluesteel.domain.session.SessionStatus.FAILED);
+    assertThat(session.failureReason()).isEqualTo("CONFLICT_DETECTION_FAILED");
+    verify(sessionRepository).save(session);
+  }
+
+  @Test
+  @DisplayName("should mark dispatch failures before a stage begins with PIPELINE_DISPATCH_FAILED")
+  void onSessionSubmitted_missingNarrativeBlock_marksDispatchFailed() {
+    UUID sessionId = UUID.randomUUID();
+    UUID campaignId = UUID.randomUUID();
+    UUID ownerId = UUID.randomUUID();
+    Session session = Session.create(sessionId, campaignId, ownerId, Instant.now());
+
+    when(sessionRepository.findById(sessionId)).thenReturn(Optional.of(session));
+    when(narrativeBlockRepository.findBySessionId(sessionId)).thenReturn(Optional.empty());
+
+    assertThatThrownBy(
+            () -> sut.onSessionSubmitted(new SessionSubmittedEvent(sessionId, campaignId)))
+        .isInstanceOf(IllegalStateException.class);
+
+    assertThat(session.status()).isEqualTo(com.bluesteel.domain.session.SessionStatus.FAILED);
+    assertThat(session.failureReason()).isEqualTo("PIPELINE_DISPATCH_FAILED");
+    verify(sessionRepository).save(session);
+  }
+
+  @Test
+  @DisplayName("should report both the original failure and failure-persistence error")
+  void onSessionSubmitted_failurePersistenceThrows_reportsBothFailures() {
+    UUID sessionId = UUID.randomUUID();
+    UUID campaignId = UUID.randomUUID();
+    UUID ownerId = UUID.randomUUID();
+    String rawText = "Mira entered the hall.";
+
+    Session session = Session.create(sessionId, campaignId, ownerId, Instant.now());
+    NarrativeBlock block =
+        NarrativeBlock.create(UUID.randomUUID(), sessionId, rawText, 10, Instant.now());
+    ExtractionResult extraction =
+        new ExtractionResult("Mira entered.", List.of(), List.of(), List.of(), List.of());
+    RuntimeException resolutionFailure = new RuntimeException("Resolution provider unavailable");
+    RuntimeException persistenceFailure = new RuntimeException("Database unavailable");
+
+    when(sessionRepository.findById(sessionId)).thenReturn(Optional.of(session));
+    when(narrativeBlockRepository.findBySessionId(sessionId)).thenReturn(Optional.of(block));
+    when(campaignRepository.findById(campaignId))
+        .thenReturn(Optional.of(campaign(campaignId, ownerId)));
+    when(extractionPipelineService.run(session, rawText, CONTENT_LANGUAGE)).thenReturn(extraction);
+    when(entityResolutionService.run(campaignId, extraction)).thenThrow(resolutionFailure);
+    doThrow(persistenceFailure).when(sessionRepository).save(session);
+
+    Throwable thrown =
+        catchThrowable(
+            () -> sut.onSessionSubmitted(new SessionSubmittedEvent(sessionId, campaignId)));
+    assertThat(thrown).isSameAs(persistenceFailure);
+    assertThat(thrown.getSuppressed()).containsExactly(resolutionFailure);
   }
 }

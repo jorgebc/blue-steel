@@ -6,6 +6,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 
 import com.bluesteel.application.model.ingestion.ConflictWarning;
 import com.bluesteel.application.model.ingestion.ExtractedEvent;
@@ -277,8 +278,9 @@ class DiffGenerationServiceTest {
   }
 
   @Test
-  @DisplayName("should mark session FAILED and rethrow when serialization fails")
-  void run_whenSerializationFails_marksSessionFailedAndRethrows() throws Exception {
+  @DisplayName(
+      "should rethrow the original serialization failure without recording it as a second owner")
+  void run_whenSerializationFails_rethrowsWithoutRecordingFailure() throws Exception {
     ObjectMapper spyMapper = spy(new ObjectMapper());
     DiffGenerationService failingSut = new DiffGenerationService(sessionRepository, spyMapper);
     // DiffPayload is built internally with random UUIDs — match by type (TEST-02 exception for
@@ -297,10 +299,8 @@ class DiffGenerationServiceTest {
     assertThatThrownBy(() -> failingSut.run(session, extraction, List.of(resolved), List.of()))
         .isInstanceOf(RuntimeException.class);
 
-    assertThat(session.status()).isEqualTo(SessionStatus.FAILED);
-    assertThat(session.failureReason()).isEqualTo("DIFF_GENERATION_FAILED");
-    ArgumentCaptor<Session> captor = ArgumentCaptor.forClass(Session.class);
-    verify(sessionRepository).save(captor.capture());
-    assertThat(captor.getValue().status()).isEqualTo(SessionStatus.FAILED);
+    assertThat(session.status()).isEqualTo(SessionStatus.PROCESSING);
+    assertThat(session.failureReason()).isNull();
+    verifyNoInteractions(sessionRepository);
   }
 }

@@ -30,8 +30,8 @@ public class ExtractionPipelineService {
 
   /**
    * Runs the extraction stage. Transitions the session to {@code PROCESSING} on entry and returns
-   * the {@link ExtractionResult} on success. On any exception, transitions the session to {@code
-   * FAILED} with reason {@code EXTRACTION_FAILED} and rethrows.
+   * the {@link ExtractionResult} on success. The event listener records failures and is the single
+   * failure-persistence owner.
    */
   public ExtractionResult run(Session session, String rawSummaryText, String contentLanguage) {
     log.info("Starting extraction stage session_id={}", session.id());
@@ -45,9 +45,7 @@ public class ExtractionPipelineService {
       log.info("Extraction complete session_id={}", session.id());
       return result;
     } catch (Exception e) {
-      session.markFailed("EXTRACTION_FAILED");
-      sessionRepository.save(session);
-      log.error("Extraction failed session_id={} reason=EXTRACTION_FAILED", session.id(), e);
+      log.error("Extraction failed session_id={}", session.id(), e);
       throw e;
     } finally {
       MDC.remove("session_id");

@@ -46,13 +46,14 @@ public class DiffGenerationService {
 
   /**
    * Builds the diff payload from pipeline outputs, persists it, and transitions the session to
-   * DRAFT. On any failure the session is marked FAILED and the exception is rethrown.
+   * DRAFT. On failure the event listener is the single failure-persistence owner and rethrows.
    */
   public void run(
       Session session,
       ExtractionResult extraction,
       List<ResolvedEntity> resolved,
-      List<ConflictWarning> conflicts) {
+      List<ConflictWarning> conflicts)
+      throws Exception {
     log.info("Starting diff generation stage sessionId={}", session.id());
     try {
       Map<ExtractedMention, ResolvedEntity> byMention =
@@ -73,9 +74,8 @@ public class DiffGenerationService {
       session.toDraft(json);
       sessionRepository.save(session);
     } catch (Exception e) {
-      session.markFailed("DIFF_GENERATION_FAILED");
-      sessionRepository.save(session);
-      throw new RuntimeException("Diff generation failed for session " + session.id(), e);
+      log.error("Diff generation failed sessionId={}", session.id(), e);
+      throw e;
     }
     log.info("Diff generation complete sessionId={}", session.id());
   }
