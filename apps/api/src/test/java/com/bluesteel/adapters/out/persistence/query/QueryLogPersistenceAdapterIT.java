@@ -29,8 +29,10 @@ class QueryLogPersistenceAdapterIT extends TestcontainersPostgresBaseIT {
   void save_thenFind_preservesCitations() {
     UUID asker = insertUser();
     insertCampaign(asker);
-    Citation c1 = new Citation(UUID.randomUUID(), 1, "Mira appears.");
-    Citation c2 = new Citation(UUID.randomUUID(), 4, "Mira flees.");
+    UUID session1 = insertSession(asker, 1);
+    UUID session2 = insertSession(asker, 2);
+    Citation c1 = new Citation(session1, 1, "Mira appears.");
+    Citation c2 = new Citation(session2, 4, "Mira flees.");
     adapter.save(entry(asker, "Who is Mira?", "Mira is a rogue.", List.of(c1, c2), Instant.now()));
 
     List<QueryLogEntry> page = adapter.findByCampaign(CAMPAIGN_ID, 0, 10);
@@ -112,5 +114,20 @@ class QueryLogPersistenceAdapterIT extends TestcontainersPostgresBaseIT {
             + " ON CONFLICT DO NOTHING",
         CAMPAIGN_ID,
         createdBy);
+  }
+
+  private UUID insertSession(UUID ownerId, int sequenceNumber) {
+    UUID id = UUID.randomUUID();
+    jdbcTemplate.update(
+        """
+        INSERT INTO sessions
+          (id, campaign_id, owner_id, status, sequence_number, created_at, updated_at)
+        VALUES (?, ?, ?, 'committed', ?, now(), now())
+        """,
+        id,
+        CAMPAIGN_ID,
+        ownerId,
+        sequenceNumber);
+    return id;
   }
 }
