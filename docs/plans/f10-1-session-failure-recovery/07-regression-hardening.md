@@ -5,7 +5,7 @@
 ## Goal
 
 Verify cross-layer concurrency, retained provenance, export/query behavior, and documentation
-coherence after retry and hide are integrated. This phase is mergeable as final test/documentation
+coherence after retry and guarded deletion are integrated. This phase is mergeable as final test/documentation
 hardening and does not add new product behavior.
 
 ## Verified files
@@ -35,15 +35,16 @@ hardening and does not add new product behavior.
 ## Tasks
 
 1. Add/complete race integration coverage for concurrent retry, active-session index conflict,
-   timeout-vs-retry, old attempt vs new attempt, and old attempt vs hide. Verify that late writes
-   affect zero rows and never change the new/hidden record.
-2. Verify soft hide preserves narrative blocks, proposals, query history citations, and relevant
-   world-state provenance; ordinary lists/exports/appearances omit hidden sessions.
-3. Verify proposal creation rejects hidden session sources while existing proposal history and
-   `sessionId` provenance remain intact; verify the proposal provenance picker receives only
-   visible sessions. Do not assume current proposal reads join session content.
+   timeout-vs-retry, old attempt vs new attempt, and old attempt vs guarded deletion. Verify that
+   late writes affect zero rows and cannot recreate or change the deleted record.
+2. Verify deletion removes only the failed session and its narrative input. Proposal, query-history,
+   embedding, and world-state references must block deletion without deleting or orphaning the
+   referenced data. Verify ordinary lists/exports/appearances omit a physically absent session.
+3. Verify a proposal or query citation referencing a failed session blocks deletion while existing
+   proposal/history records and `sessionId` provenance remain intact. Do not assume current
+   proposal reads join session content.
 4. Verify status polling from `PENDING`, `PROCESSING`, retry, and terminal state; verify deleted
-   detail/status returns 404 and clears frontend cache.
+   detail/status returns 404 and clears frontend cache only after successful deletion.
 5. Verify 403/404/409/422 error envelope and public safe failure allowlist with no raw exception,
    stack trace, prompt, or narrative.
 6. Prepare updates for the API catalogue and session feature inventory to reflect final behavior
@@ -57,8 +58,9 @@ hardening and does not add new product behavior.
 
 ## Tests
 
-- PostgreSQL integration tests exercise true concurrent conditional claims and existing FK
-  behavior. Avoid replacing them with mocked repository tests.
+- PostgreSQL integration tests exercise true concurrent conditional claims, protected-reference
+  checks, deletion transaction behavior, and existing FK behavior. Avoid replacing them with mocked
+  repository tests.
 - Run the focused backend session, export, proposal/query and world-state suites listed above.
 - Run the focused frontend session/API/overlay tests; include axe checks if shared overlay changed.
 - Run API `mvn spotless:check` and `mvn test`; run web `npm run type-check` and `npm test`.
@@ -68,9 +70,9 @@ hardening and does not add new product behavior.
 ## Acceptance criteria
 
 - All race/fencing cases pass against PostgreSQL; old workers cannot write after recovery, retry,
-  or hide.
-- Proposal/export/query/session appearance consumers preserve historical data while hiding content
-  from normal access.
+  or deletion.
+- Proposal/export/query/session appearance consumers preserve protected historical data; deletion
+  cannot cascade through it.
 - Error envelope, safe failure mapping, role gates, cache invalidation, polling, locale, and
   accessibility contracts agree end to end.
 - Architecture and feature-inventory corrections are applied only with explicit documentation
@@ -99,8 +101,9 @@ backend-testing, frontend-testing, database-migration, docs/ARCHITECTURE.md, and
 docs/app_feature_inventory/session_ingestion.md. Verify all preceding phases are merged and
 their actual contracts match 00-overview.md; if a race exposes unsafe behavior, stop and identify
 the owning phase instead of weakening the test. Cover concurrent retry, active index conflict,
-scheduler/worker fencing, hide/late write, proposal provenance, export/query/appearance filters,
-safe failure exposure, frontend polling/cache, and overlay accessibility. Correct the documented
+scheduler/worker fencing, delete/late write, protected-reference conflicts, proposal provenance,
+export/query/appearance behavior, safe failure exposure, frontend polling/cache, and overlay
+accessibility. Correct the documented
 input-size status, polling interval, and missing resolution/conflict failure handling only if
 documentation edits are explicitly authorized; otherwise record them for follow-up. Do not edit
 ROADMAP_V2.md or any .ai file; preserve the V3 inactive notice. Run relevant PostgreSQL integration

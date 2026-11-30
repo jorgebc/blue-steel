@@ -28,7 +28,7 @@ restarts from its retained original narrative, and returns a stable response for
 ## Tasks
 
 1. Add a dedicated retry use case and repository atomic claim; validate campaign membership,
-   GM role, same-campaign session, `FAILED`, visible row, retryable code, and count below three.
+   GM role, same-campaign session, existing `FAILED` row, retryable code, and count below three.
 2. On accepted claim, assign a new attempt UUID, increment once, clear prior failure/diff metadata,
    preserve `narrative_blocks`, and publish the existing event carrying the claimed ID after commit.
 3. If another `processing|draft` session exists in the campaign, or a duplicate request loses the
@@ -43,7 +43,7 @@ restarts from its retained original narrative, and returns a stable response for
 
 ## Tests
 
-- `RetrySessionServiceTest`: GM success; non-GM 403; missing/wrong-campaign/hidden 404; wrong
+- `RetrySessionServiceTest`: GM success; non-GM 403; missing/wrong-campaign/deleted 404; wrong
   status 422; non-retryable 422; cap 422; duplicate retry 409; active campaign conflict 409;
   original narrative retained and new attempt ID/count emitted.
 - `SessionControllerTest`: `POST /{sid}/retry` returns 202 and envelope; maps all listed errors.
@@ -57,7 +57,8 @@ Every `@Test` needs a human-readable `@DisplayName`.
 
 - Retry is manual, GM-only, from the beginning, and capped at 3 total attempts.
 - Only one attempt can claim a session or campaign active slot.
-- Failed or hidden sessions cannot be retried; original input remains available.
+- Failed or deleted sessions cannot be retried; original input remains available for a retained
+  failed row.
 - API returns the documented status/error envelope and never exposes internal attempt token or
   raw exception details.
 
@@ -82,7 +83,7 @@ mapping, and 202 response. Read CLAUDE.md, apps/api/CLAUDE.md, skills/SKILLS_IND
 backend-endpoint, backend-testing, and session-ingestion-pipeline. Verify the F10.1.2 attempt
 metadata/fencing is present before coding; stop and report if it is not. Map active-session and
 duplicate claim conflicts to the contract in 00-overview.md; never leak SQL errors or exception
-text. Do not implement soft hide or frontend work; do not add a durable queue/outbox, automatic
+text. Do not implement guarded deletion or frontend work; do not add a durable queue/outbox, automatic
 retry, edit historical migrations, ROADMAP_V2.md, or .ai files. Add focused use-case/controller and
 PostgreSQL concurrent-claim tests; @DisplayName every test. Run focused API tests, relevant
 integration tests, and spotless:check from apps/api.

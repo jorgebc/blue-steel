@@ -8,30 +8,33 @@ target behavior is explicitly marked as a recommendation.
 
 | Topic | Recommendation and code-grounded rationale | Consequences |
 |---|---|---|
-| Delete semantics | **Soft hide** with `deleted_at`, not hard delete and not reuse of `DISCARDED`. `DISCARDED` is currently the terminal state for a reviewed draft; hard deletion can cascade through narrative/world-state/embedding data and is blocked by proposal references. | Add a nullable timestamp; retain row, raw input, proposal FK and query-citation JSON; hide from ordinary list/detail/status/diff and exports. Keep state `FAILED`. |
-| Delete/retry roles | **GM only** for both, matching `DiscardSessionService`; enforce in backend and UI. Submission by Editors is not enough evidence to grant destructive/retry permissions. | No schema change. Frontend action visibility uses the current campaign role. **NEEDS OWNER DECISION:** confirm whether Editors should manage failed ingestion. Recommended default is GM-only; if unresolved, role policy is the only blocked product choice. |
+| Delete semantics | **Guarded hard delete** only for `FAILED`; do not reuse `DISCARDED`, which remains the terminal state for a reviewed draft. Unconditional deletion can cascade through narrative/world-state/embedding data and can be blocked by proposal references. A normally failed pre-commit session should not have world-state writes, so the existing evidence does not rule out a guarded delete. | Atomically delete only a campaign-scoped `FAILED` session after attempt fencing and fail-closed checks for proposal, world-state, embedding, and query-history references. Return `409 SESSION_DELETE_BLOCKED` if protected references exist. Delete the retained raw narrative with the session. Record this as a narrow exception to D-001's append-only principle before shipping. |
+| Delete/retry roles | **GM only** for both, matching `DiscardSessionService`; enforce in backend and UI. Submission by Editors is not enough evidence to grant destructive/retry permissions. | Frontend action visibility uses the current campaign role. **NEEDS OWNER DECISION:** confirm whether Editors should manage failed ingestion. Recommended default is GM-only; if unresolved, role policy is the only blocked product choice. |
 | Retry mode | Manual retry from the beginning with original `narrative_blocks.raw_summary_text`; do not resume a stage and do not retry automatically. | Clear old attempt result metadata and diff, increment count once per successful claim. Maximum 3 total attempts, including the first; `422 SESSION_RETRY_LIMIT_REACHED` after exhaustion. |
-| Worker safety | Use an attempt UUID fencing token and conditional updates. No durable queue/outbox. Existing executor is in-memory and has no cancellation handle, but a lost dispatch can be recorded/recovered as a failed attempt and retried manually. | Include `attemptId` in the domain event and every stage write. A timeout may leave an old worker consuming resources, but its writes are rejected once its attempt is no longer current. Do not claim physical cancellation. |
+| Worker safety | Use an attempt UUID fencing token and conditional updates. No durable queue/outbox. Existing executor is in-memory and has no cancellation handle, but a lost dispatch can be recorded/recovered as a failed attempt and retried manually. | Include `attemptId` in the domain event and every stage write. A timeout may leave an old worker consuming resources, but its writes are rejected once its attempt is no longer current; deletion also makes its session row unavailable. Do not claim physical cancellation. |
 | Retryable failures | Permanent validation/configuration failures are not retryable; transient infrastructure/model/timeout and unknown failures are manually retryable within the cap. Classify by explicit stable codes, never by exception text. | Persist the safe code in the existing `failure_reason` column and add `failure_stage`; return `retryable`, and keep exception detail logs-only. Unknown codes default to retryable but remain bounded. |
-| Proposal references | Preserve existing `sessionId` provenance and proposal records. Reject creation of new proposals using a hidden session as `404 SESSION_NOT_FOUND`. | No FK rewrite; soft hide avoids the no-action FK in migration 0026. Current proposal responses carry `sessionId` but do not join/render session content; do not add a new provenance UI. |
+| Protected references | Preserve proposal, world-state, embedding, and query-history provenance; do not null IDs or rely on cascades. | Block physical deletion with `409 SESSION_DELETE_BLOCKED` whenever a protected proposal, world-state, embedding, or query-history reference exists. Preserve existing reference data. Verify the citation JSON shape and lookup before finalizing the guard. |
 | User-visible failure | Localized safe code and stage only; no exception message, stack trace, prompt, or narrative in API/UI. | Keep current `message: null` behavior for status unless compatibility requires a generic localized key; expose existing `failureReason` as the safe code, plus `failureStage` and `retryable`. Technical cause remains structured logs with session/attempt IDs. |
 
 Two product choices are **NEEDS OWNER DECISION**: whether Editors may manage failed sessions, and
 whether a late in-flight external model call after timeout may overlap with a manually retried
 attempt. Recommended defaults are GM-only and tolerate bounded overlapping provider work while
 strictly fencing all writes. If the owner requires zero overlapping provider calls, the execution
-design (not the rest of the contract) is blocked pending a cancellable-runner decision.
+design (not the rest of the contract) is blocked pending a cancellable-runner decision. Separately,
+the chosen deletion behavior conflicts with D-001's append-only rationale for discarded submissions;
+record an explicit narrow exception for failed pre-commit attempts before shipping rather than
+silently overriding that decision.
 
 ### Options and trade-offs for the original Gate questions
 
 | Question | Options and code-grounded trade-offs | Chosen recommendation and consequence |
 |---|---|---|
-| Soft vs hard delete; `DISCARDED` vs new marker | Hard delete risks 0021/0022 cascades and is blocked by 0026 proposal FK; reusing `DISCARDED` conflates draft discard with failed-session hiding; a new status adds another terminal lifecycle state. | Soft hide via `deleted_at`, keep status `FAILED`. Add timestamp and read filters only; no cascade/FK cleanup or active-index change. |
-| Roles | GM-only matches current draft discard; GM+Editor matches submission authorization but no current destructive-action precedent. | GM-only for retry/hide. **NEEDS OWNER DECISION** on Editors; server checks and UI gate default to GM. Only role gate/tests are blocked if not decided. |
+| Unconditional vs guarded hard delete; `DISCARDED` vs new marker | Unconditional hard delete risks 0021/0022 cascades and is blocked by 0026 proposal FK if a proposal exists. A `FAILED` pre-commit session normally has no world-state writes, but that invariant must be checked, not assumed. Reusing `DISCARDED` conflates draft discard with failed-session deletion; a new status is unnecessary. | Keep draft discard unchanged. For `FAILED`, fence workers, check every protected reference and fail closed on any match; do not rely on cascades to clean up world state/provenance. Remove the session and its narrative only when checks pass. Record the narrow D-001 append-only exception before shipping. |
+| Roles | GM-only matches current draft discard; GM+Editor matches submission authorization but no current destructive-action precedent. | GM-only for retry/delete. **NEEDS OWNER DECISION** on Editors; server checks and UI gate default to GM. Only role gate/tests are blocked if not decided. |
 | Retry start/resume, cap, manual/automatic | Resume requires checkpoints/artifacts that are not persisted; restart uses retained narrative and pre-commit stages have no world-state writes. Auto retry can repeat LLM charges for deterministic errors; unlimited retries are unsafe. | Manual from start, max 3 total attempts, no automatic retries. Add attempt count and reset only attempt result metadata; return 422 at cap. |
 | Fencing/lease vs durable queue | Attempt UUID/CAS is a small DB-backed stale-writer fence; an outbox adds durable dispatch and operational lifecycle but not provider-call cancellation. Existing `TaskExecutor` has no durable job or cancel handle. | Use attempt UUID and conditional writes/recovery; no durable queue/outbox. Dispatch loss becomes failed and is manually retryable. Late provider work is fenced from writes but can overlap. **NEEDS OWNER DECISION** if zero physical overlap is required; that blocks retry until a cancellable-runner/provider-timeout design is approved. |
 | Non-retryable classification | Retrying all errors risks permanent bad-input loops; parsing exception text is unstable and leaks implementation details; only a narrow permanent-code allowlist can safely prohibit retry. | Mark known permanent validation/configuration codes non-retryable; unknown/transient codes manual-retryable within cap. Persist safe code/stage and expose a boolean. |
-| Existing proposals referencing the session | Hard delete can fail on the no-action FK; nulling/removing IDs loses provenance; retaining IDs with soft hide preserves audit. | Preserve proposal rows and `sessionId`; reject new proposal creation from hidden sessions as `404 SESSION_NOT_FOUND`. Current proposal response has provenance ID only and does not join source session content; no new provenance UI. |
+| Existing proposals/query history referencing the session | Hard delete can fail on the no-action proposal FK; nulling/removing IDs loses provenance. Query citations are JSONB and would not block deletion at the database layer. | Fail closed with `409 SESSION_DELETE_BLOCKED` when a proposal or query-history citation references the session. Do not null proposal IDs, delete query logs, or silently leave dangling citations. Verify the current citation representation and possible references before implementation. |
 | User-visible failure | Raw exception text is informative but can disclose internals/narrative; status-only is safe but not actionable; safe localized code/stage balances both. | Expose existing `failureReason` as safe code plus `failureStage` and `retryable`; keep exception details out of API/UI and logs free of narrative/secrets. |
 
 ## Verified current state
@@ -89,22 +92,22 @@ bypasses those guards. Target state transitions are:
 
 | From | To | Initiator | Guard and persistence mechanism |
 |---|---|---|---|
-| `PENDING` | `PROCESSING` | Initial submission worker | Conditional claim `WHERE status=PENDING AND attempt_count=0 AND deleted_at IS NULL`; assign attempt UUID, set count 1. Duplicate event loses the claim and exits without writes. |
-| `PROCESSING` | `DRAFT` | Diff stage | Domain builds draft; persistence update requires `status=PROCESSING`, matching `attempt_id`, and `deleted_at IS NULL`. |
+| `PENDING` | `PROCESSING` | Initial submission worker | Conditional claim `WHERE status=PENDING AND attempt_count=0`; assign attempt UUID, set count 1. Duplicate event loses the claim and exits without writes. |
+| `PROCESSING` | `DRAFT` | Diff stage | Domain builds draft; persistence update requires `status=PROCESSING` and matching `attempt_id`. |
 | `PROCESSING` | `FAILED` | Any pipeline stage or recovery scheduler | Failure writer/scheduler conditionally updates only the current attempt and active row. Preserve safe failure code/stage. |
 | `FAILED` | `PROCESSING` | Manual retry use case | Atomic conditional claim with `attempt_count < 3` and active row; assign new UUID, increment once, clear prior failure/diff. Unique index conflict maps to 409. |
-| `FAILED` | `FAILED` + `deleted_at` | Soft-hide use case | Conditional update for `FAILED AND deleted_at IS NULL`; require GM and campaign match. |
-| `DRAFT` | `COMMITTED` | Commit use case | Existing domain transition and transaction; additionally require not deleted and current attempt ID if attempt metadata is passed through. |
+| `FAILED` | absent | Guarded delete use case | Lock/conditionally delete only the campaign-scoped `FAILED` row for the current attempt; verify no protected references in the same transaction. If a protected reference exists or a check fails, do not delete and return `409 SESSION_DELETE_BLOCKED`. |
+| `DRAFT` | `COMMITTED` | Commit use case | Existing domain transition and transaction; require the current attempt ID where attempt metadata is passed through. |
 | `DRAFT` | `DISCARDED` | Existing discard use case | Existing domain transition; preserve semantics. |
 | `COMMITTED`, `DISCARDED` | terminal | — | No new transitions. |
 
 `attempt_id` is an opaque fencing UUID for the current/most recent attempt, not a cancellation
 token. Every stage that can persist a failure or diff must supply it. Conditional updates that
-affect zero rows mean stale/hidden execution and must stop; they are not success-shaped writes.
-Stage code must avoid persisting output before verifying the attempt. Scheduler changes use the
-same conditions. Existing aggregate methods remain the authority for ordinary in-process
-transitions; SQL is the authority for atomic claim/fencing operations.
-A recovery update whose predicate no longer matches is a no-op; a repeated hide returns 404.
+affect zero rows mean stale execution or a deleted session and must stop; they are not success-shaped
+writes. Stage code must avoid persisting output before verifying the attempt. Scheduler changes use
+the same conditions. Existing aggregate methods remain the authority for ordinary in-process
+transitions; SQL is the authority for atomic claim/fencing operations. A recovery update whose
+predicate no longer matches is a no-op; a repeated delete resolves as `404 SESSION_NOT_FOUND`.
 
 ## Schema and Liquibase plan
 
@@ -117,15 +120,21 @@ migrations. Confirm the next sequence at implementation time if another migratio
 | `attempt_count` | `INTEGER NOT NULL DEFAULT 0`, check `>= 0` | Existing `PENDING` rows remain `0`; all rows whose pipeline has started (`PROCESSING`, `DRAFT`, `COMMITTED`, `FAILED`, `DISCARDED`) become `1`. |
 | `attempt_id` | Nullable UUID; set on every initial/retry claim; retain after terminal status for audit. This is the fencing token, not a time-expiring lease. | Assign UUID to existing started rows. |
 | `failure_stage` | Nullable bounded varchar, stable enum-like value | Null for existing rows; do not infer stage from exception text. Existing safe `failure_reason` remains the code source where recognized. |
-| `deleted_at` | Nullable `TIMESTAMPTZ` | All existing rows remain visible; no automatic deletion/hide backfill. |
 
-Leave the existing partial unique index unchanged: hide is restricted to `FAILED`, so a hidden row
-never occupies its `processing|draft` predicate. Retry moves `FAILED → PROCESSING`; if another
-visible session already occupies that campaign slot, translate the existing index violation to the
-existing `409 ACTIVE_SESSION_EXISTS` code. Do not add a supporting index without query-plan evidence.
+Leave the existing partial unique index unchanged. Retry moves `FAILED → PROCESSING`; if another
+session already occupies that campaign slot, translate the existing index violation to the existing
+`409 ACTIVE_SESSION_EXISTS` code. Do not add a supporting index without query-plan evidence.
+
+The migration does not add `deleted_at`: failed-session removal is physical deletion, not a hidden
+state. The delete transaction must verify no protected proposal, world-state, embedding, or
+query-history reference exists before removing the session. Do not rely on cascade behavior for
+these checks; only the session's own narrative input is intentionally removed with it. If the
+reference audit or query-citation lookup cannot establish safety, fail closed. The selected behavior
+is a narrow exception to D-001's append-only rationale and requires an explicit recorded exception
+before shipping.
 
 The changes are additive and reversible before use. Rollback removes the new columns/check
-constraint; after feature use, dropping columns destroys attempt/hide audit data, so production
+constraint; after feature use, dropping columns destroys attempt audit data, so production
 rollback must first deploy a compatibility version that stops using these fields and must export
 or retain required audit data. No status backfill is required. Migration must run before the new
 application version; to avoid old binaries writing unfenced state during rollout, drain/stop old
@@ -140,38 +149,38 @@ campaign-scoped use cases; do not put role checks only in the controller.
 
 | Operation | Request / response | Success | Expected errors |
 |---|---|---|---|
-| `POST /{sid}/retry` | Empty body. Return `data:{sessionId,status:"PROCESSING",attemptCount}`; never include `attemptId`. | `202 Accepted` | `403 FORBIDDEN`; `404 SESSION_NOT_FOUND` (including hidden/wrong-campaign); `409 ACTIVE_SESSION_EXISTS` (another campaign session active/draft), `409 SESSION_ATTEMPT_IN_PROGRESS` (same session already processing); `422 SESSION_INVALID_STATUS`; `422 SESSION_RETRY_LIMIT_REACHED`; `422 SESSION_NOT_RETRYABLE`. |
-| `DELETE /{sid}` | Empty body. Preserve existing `DRAFT → DISCARDED` behavior; for `FAILED`, set `deleted_at` and keep status `FAILED`. Return existing `{data:null,meta,errors}` envelope. | `200 OK` | `403 FORBIDDEN`; `404 SESSION_NOT_FOUND` (including hidden/wrong-campaign); `422 SESSION_INVALID_STATUS` for other statuses. |
-| Existing `GET /`, `GET /{sid}`, `GET /{sid}/status`, `GET /{sid}/diff` | Existing shapes plus fields below. | Existing success codes | Hidden rows resolve as `404 SESSION_NOT_FOUND`; do not reveal hidden-row existence across campaigns. |
+| `POST /{sid}/retry` | Empty body. Return `data:{sessionId,status:"PROCESSING",attemptCount}`; never include `attemptId`. | `202 Accepted` | `403 FORBIDDEN`; `404 SESSION_NOT_FOUND` (including absent/wrong-campaign); `409 ACTIVE_SESSION_EXISTS` (another campaign session active/draft), `409 SESSION_ATTEMPT_IN_PROGRESS` (same session already processing); `422 SESSION_INVALID_STATUS`; `422 SESSION_RETRY_LIMIT_REACHED`; `422 SESSION_NOT_RETRYABLE`. |
+| `DELETE /{sid}` | Empty body. Preserve existing `DRAFT → DISCARDED` behavior; for `FAILED`, physically delete only after fencing and protected-reference checks. Return existing `{data:null,meta,errors}` envelope. | `200 OK` | `403 FORBIDDEN`; `404 SESSION_NOT_FOUND` (absent/wrong-campaign); `409 SESSION_DELETE_BLOCKED` if protected references exist or cannot be safely checked; `422 SESSION_INVALID_STATUS` for other statuses. |
+| Existing `GET /`, `GET /{sid}`, `GET /{sid}/status`, `GET /{sid}/diff` | Existing shapes plus fields below. | Existing success codes | Deleted rows resolve as `404 SESSION_NOT_FOUND`; do not reveal cross-campaign existence. |
 
-`404` covers absent, wrong-campaign, and hidden sessions. `403` is a recognized member lacking
+`404` covers absent and wrong-campaign sessions. `403` is a recognized member lacking
 GM permission; retain the repository's existing authentication/membership conventions. `409`
-indicates an active retry already underway or unique-index conflict. `422` indicates a failed
-precondition such as unsupported status, exhausted attempt cap, or non-retryable classification.
-The standard error envelope must remain intact; do not expose SQL constraint names or exception
-messages.
+indicates an active retry already underway, unique-index conflict, or deletion blocked by protected
+references. `422` indicates a failed precondition such as unsupported status, exhausted attempt cap,
+or non-retryable classification. The standard error envelope must remain intact; do not expose SQL
+constraint names, reference details, or exception messages.
 
 DTO changes:
 
-- Session list: exclude hidden rows; preserve `sequenceNumber: number | null`. Attempt count is not
+- Session list: deleted sessions are naturally absent; preserve `sequenceNumber: number | null`. Attempt count is not
   added to the shared list/appearance DTO.
-- Session list `totalCount` excludes hidden rows; hiding a failed row changes list/count only and
+- Session list `totalCount` excludes deleted rows; deleting a failed row changes list/count only and
   does not renumber committed sessions (failed sessions normally have a null sequence number).
   Current ordering/count and sequence allocation are in `ListSessionsService.java:44-55`,
   `SessionPersistenceAdapter.java:40-43`, `SessionJpaRepository.java:23-30`, and
   `CommitService.java:145-149`.
 - Detail/status: `attemptCount: number`; `failureReason: string | null` (existing
   field, constrained to safe stable codes), `failureStage: string | null`,
-  `retryable: boolean` (true only when visible, `FAILED`, below the cap, and not permanent);
+  `retryable: boolean` (true only when present, `FAILED`, below the cap, and not permanent);
   preserve `message: null` unless an existing API compatibility test requires
   a generic message.
 - Retry response uses a new `SessionRetryResponse` with `sessionId`, `status`, and `attemptCount`;
   no attempt UUID or raw failure text.
 - Status GET includes `PENDING` and `PROCESSING` as in-progress; never return `attemptId`.
-- Diff/list/detail/status and campaign exports exclude hidden rows. Existing proposal `sessionId`
-  remains available as provenance; current proposal reads do not join session content. New
-  proposal creation must reject hidden source sessions as `404 SESSION_NOT_FOUND`. Query citation
-  JSON remains historical and is not deleted.
+- Deleted sessions are absent from ordinary lists, detail/status/diff and exports. Existing proposal
+  `sessionId` provenance and query-citation JSON are never nulled or deleted. Instead, those
+  references block deletion with `409 SESSION_DELETE_BLOCKED`; verify the JSON citation lookup
+  before implementation.
 
 Attempt count starts at one on initial claim, increments once on each accepted retry, and never
 exceeds three. Concurrent duplicate retry requests: exactly one conditional claim can succeed;
@@ -184,11 +193,11 @@ be manually retried.
 | Writer | Required checks before write | Stale/late behavior |
 |---|---|---|
 | Initial worker | Claim `PENDING` atomically, set new `attempt_id`, count, `PROCESSING`; include attempt ID in event. | Duplicate event fails claim and exits. |
-| Pipeline stages/listener | Match session ID + `PROCESSING` + current `attempt_id` + `deleted_at IS NULL` for each output/state write. Mark failure with matching attempt. | Zero affected rows means stale/hidden; stop pipeline and do not overwrite new attempt. |
+| Pipeline stages/listener | Match session ID + `PROCESSING` + current `attempt_id` for each output/state write. Mark failure with matching attempt. | Zero affected rows means stale or deleted; stop pipeline and do not overwrite a newer attempt. |
 | Timeout scheduler | Select only expired `PROCESSING` attempts; conditional update with captured `attempt_id` and unchanged timeout predicate. | If retry/stage changed the row, update count is zero. It never directly writes without attempt predicate. |
-| Retry use case | Conditional `FAILED → PROCESSING`, `deleted_at IS NULL`, retryable, count < 3; assign UUID/increment; observe unique active-session index. | One winner; duplicate or concurrent active session returns defined 409. |
-| Soft hide | Conditional `FAILED AND deleted_at IS NULL`; set timestamp without deleting row. | Any worker writes fail due to status or deleted predicate. Repeat hide is 404. A timed-out worker may still be executing externally; its database writes are fenced. |
-| Commit/discard | Existing domain guards plus `deleted_at IS NULL`; commit writes transactionally and verifies current attempt where available. | Hidden/stale session cannot commit. |
+| Retry use case | Conditional `FAILED`, retryable, count < 3; assign UUID/increment; observe unique active-session index. | One winner; duplicate or concurrent active session returns defined 409. |
+| Guarded delete | Lock and conditionally delete only the campaign-scoped `FAILED` row for the current attempt; verify protected references in the same transaction. | Any reference or inconclusive check blocks deletion with 409. A timed-out worker may still execute externally; its database writes are fenced, and the deleted row cannot be updated. |
+| Commit/discard | Existing domain guards; commit writes transactionally and verifies the current attempt where available. | Deleted/stale session cannot commit. |
 
 No background scheduler may resurrect or overwrite `FAILED` after retry. The in-memory executor
 cannot cancel a running model call; fencing guarantees database correctness, not physical
@@ -235,24 +244,27 @@ implementation time).
 |---|---|---|---|
 | Retry accepted | Set status to `PROCESSING` immediately, then invalidate/refetch detail | Set to `PROCESSING`, enable polling | Invalidate list |
 | Retry 409/422/403 | Preserve cached detail and show inline safe error | No polling unless already active | No invalidate needed |
-| Hide accepted | Remove detail/status cache entries; navigate to campaign session history | Remove cache; never keep polling | Invalidate list/count |
-| Hide failed | Preserve detail/status | Preserve current state | Preserve list |
+| Delete accepted | Remove detail/status cache entries; when invoked from detail, navigate to campaign session history | When invoked from the list, remain there and refresh/remove the row; never keep polling deleted detail | Invalidate list/count |
+| Delete blocked | Preserve detail/status and show a safe inline error | Preserve current state | Preserve list |
 
 Use a single shared session query-key helper; do not invalidate only the list. Poll at the existing
 2-second interval only while status is `PENDING` or `PROCESSING`; stop for `DRAFT`, `FAILED`,
 `COMMITTED`, `DISCARDED`, error, or 404. The route detail must mount or share the status poller
 while an initial/retry attempt is in progress. On `DRAFT`, follow the existing diff-review route.
-After hide, return to session history and refresh list/count.
+After deletion, return to session history and refresh list/count.
 
-Show retry/hide controls only for `FAILED`, `retryable=true` for Retry, under attempt cap, and GM.
-Backend remains authoritative. Retry does not need confirmation; disable while pending and show
-inline errors for 403/404/409/422. Hide uses an accessible destructive confirmation overlay with
-cancel and pending state. Pending errors keep the user on the session detail page.
+Show Retry and Delete actions in both the sessions list and session detail for GM-visible
+`FAILED` sessions. Retry is enabled only when `retryable=true` and under the attempt cap; otherwise
+show it disabled with a safe explanation. Backend remains authoritative. Retry does not need
+confirmation; disable while pending and show inline errors for 403/404/409/422. Delete uses an
+accessible destructive confirmation overlay with cancel and pending state. A protected-reference
+409 keeps the session visible and the user on the current page with a safe inline error.
 
 `sequenceNumber` is `number | null`; render a translated neutral fallback for null. Localized
 failure code/stage and action text must exist in English and Spanish. Required keys use the
 `input.sessionFailure.*` namespace: `retry`, `retryPending`, `retryLimit`, `retryError`,
-`hideFailed`, `hideTitle`, `hideBody`, `hidePending`, `hideError`, `failure.generic`,
+`deleteFailed`, `deleteTitle`, `deleteBody`, `deletePending`, `deleteError`,
+`deleteBlocked`, `failure.generic`,
 `failure.extraction`, `failure.analysis`, `failure.draft`, `failure.timeout`,
 `failure.interrupted`, `failure.nonRetryable`, `sequenceUnavailable`.
 
@@ -275,7 +287,7 @@ F10.1.2 Schema + claim/fencing + scheduler
        / \
       /   \
 F10.1.3   F10.1.4
-Retry API  Soft-hide API
+Retry API  Guarded delete API
       \   /
        F10.1.5 Frontend API
               |
@@ -287,6 +299,12 @@ Retry API  Soft-hide API
 F10.1.3 and F10.1.4 may be developed in parallel after F10.1.2 fixes the state/schema/error
 contract. Frontend API work starts after both endpoint contracts are stable; UI follows typed
 mutations. F10.1.7 follows all behavior phases.
+
+## Copilot CLI prompt pack
+
+Use the [copy-ready phase prompts](copilot-cli-implementation-prompts.md) to implement F10.1 in
+separate future Copilot CLI sessions. Each prompt points back to its phase plan and repeats the
+cross-cutting safety constraints.
 
 ## Skills and conventions
 

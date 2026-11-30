@@ -4,8 +4,8 @@
 
 ## Goal
 
-Expose safe retry/hide actions and failure feedback on session pages, align polling and role gates
-with the backend, and deliver localized accessible interactions.
+Expose safe retry/delete actions and failure feedback in the sessions list and session detail,
+align polling and role gates with the backend, and deliver localized accessible interactions.
 
 ## Verified files
 
@@ -37,15 +37,17 @@ confirmation overlays, discard, and edit-card overlay. Do not refactor unrelated
 
 ## Tasks
 
-1. Correct the role mismatch: only GM sees Retry/Hide, and only on a visible `FAILED` session;
+1. Correct the role mismatch: only GM sees Retry/Delete, and only on an existing `FAILED` session;
    Retry also requires `retryable` and count below cap. Backend remains authoritative.
 2. Add Retry pending/error state and immediate `PROCESSING` cache update. Mount/share polling on
    session detail for both `PENDING` and `PROCESSING`; retain 2-second interval and stop on terminal
    states, error, or 404.
 3. On `DRAFT`, use existing diff-review navigation. On retry 403/404/409/422, show a localized
    inline error and retain the page/input.
-4. Add a destructive Hide confirmation with cancel/pending/error. On success remove detail/status
-   cache and navigate to campaign session history; refresh list/count.
+4. Add a destructive Delete confirmation with cancel/pending/error in both entry points. On success
+   remove detail/status cache; from detail, navigate to campaign session history, and from the list,
+   remain there and refresh/remove the row and count. If the backend returns
+   `SESSION_DELETE_BLOCKED`, preserve the page/cache and show safe inline feedback.
 5. Render safe failure code/stage through localized copy only; never render raw API `message` or
    exception details. Render `sequenceNumber=null` with a localized neutral fallback.
 6. Add English and Spanish keys under `input.sessionFailure.*`.
@@ -58,11 +60,14 @@ confirmation overlays, discard, and edit-card overlay. Do not refactor unrelated
 
 ## Tests
 
-- `SessionDetailPage.test.tsx`: GM-only controls; retryability/attempt cap; retry pending/errors;
-  failure code rendering; hide confirm/cancel/pending/success navigation.
+- `SessionDetailPage.test.tsx`: GM-only Retry/Delete controls; retryability/attempt cap; retry
+  pending/errors; failure code rendering; delete confirm/cancel/pending/success navigation and
+  protected-reference error handling.
 - `ProcessingStatusView.test.tsx`: poll `PENDING` and `PROCESSING`; stop at `DRAFT`/`FAILED`;
   draft navigation remains unchanged.
-- `SessionsListPage.test.tsx`: GM-only actions and null sequence fallback if list displays it.
+- `SessionsListPage.test.tsx`: Retry/Delete actions only on FAILED rows for GMs; retryability/cap
+  gate; delete confirmation, pending/error/success behavior while remaining on the list, and null
+  sequence fallback if shown.
 - `DiscardConfirmOverlay.test.tsx` and `FocusedOverlay.test.tsx`: keyboard/focus behavior and
   existing discard semantics.
 - Run all listed tests for existing `FocusedOverlay` consumers if that shared component changes.
@@ -72,7 +77,9 @@ Every test must use the existing descriptive naming/display-name convention.
 
 ## Acceptance criteria
 
-- UI gates mirror backend roles/status without being treated as security.
+- Both list and detail expose Retry and Delete for failed sessions under the documented role gate;
+  Retry is disabled when non-retryable or capped. UI gates mirror backend policy without being
+  treated as security.
 - Pending/error states are visible and actionable; cache/list/navigation behavior matches contract.
 - Polling works from initial `PENDING` through retry and stops on terminal states.
 - English/Spanish translations are complete; null sequence is never rendered as `#null`.
@@ -94,14 +101,16 @@ Read `skills/SKILLS_INDEX.md`, `skills/frontend-api-resource/SKILL.md`,
 ## Kickoff prompt
 
 ```text
-Implement F10.1.6 only: add session detail retry/hide UI, safe failure presentation, polling,
-confirmation, navigation, and EN/ES localization. Read root and apps/web CLAUDE.md, SKILLS_INDEX,
+Implement F10.1.6 only: add failed-session retry/delete UI in both the sessions list and detail,
+safe failure presentation, polling, confirmation, navigation, and EN/ES localization. Read root and
+apps/web CLAUDE.md, SKILLS_INDEX,
 frontend-api-resource, frontend-testing, ux-focused-overlay, ux-inline-feedback,
 ux-skeleton-crafting, and docs/UX_CONSTITUTION.md first. Verify F10.1.5 typed mutations exist.
 Controls are GM-only and only for FAILED; Retry also requires retryable and remaining attempts.
-Poll PENDING and PROCESSING every existing 2 seconds, stop at terminal/error/404. Hide uses an
-accessible confirmation and on success clears detail/status and returns to session history. Never
-render raw exception text. Fix null sequence display. The current FocusedOverlay conflicts with
+Poll PENDING and PROCESSING every existing 2 seconds, stop at terminal/error/404. Delete uses an
+accessible confirmation and, on success, clears detail/status and returns to session history; a
+SESSION_DELETE_BLOCKED response preserves data/cache and shows inline feedback. Never render raw
+exception text. Fix null sequence display. The current FocusedOverlay conflicts with
 the UX skill's anchored guidance; follow UX_CONSTITUTION and if changing the shared overlay test
 every listed consumer. Do not edit backend, migrations, ROADMAP_V2.md, or .ai files. Add focused
 component/API integration tests and axe/keyboard coverage. Run focused Vitest tests and npm run
