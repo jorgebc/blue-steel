@@ -60,7 +60,11 @@ jobs:
         working-directory: apps/api
         env:
           DOCKER_HOST: unix:///var/run/docker.sock
-        run: mvn verify -DDOCKER_HOST=unix:///var/run/docker.sock
+          TESTCONTAINERS_DOCKER_CLIENT_STRATEGY: org.testcontainers.dockerclient.EnvironmentAndSystemPropertyClientProviderStrategy
+        run: >
+          mvn verify
+          -Ddocker.host=unix:///var/run/docker.sock
+          -Ddocker.client.strategy=org.testcontainers.dockerclient.EnvironmentAndSystemPropertyClientProviderStrategy
 
       - name: Mutation tests — domain core (PITest, D-036)
         working-directory: apps/api
