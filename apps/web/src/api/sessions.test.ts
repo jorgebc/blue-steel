@@ -531,6 +531,21 @@ describe('useSessionStatus refetchInterval', () => {
     expect(refetchInterval(queryWithStatus('FAILED'))).toBe(false)
   })
 
+  it('stops polling when status lookup becomes a 404 error', () => {
+    vi.mocked(apiClient.get).mockRejectedValue(
+      new ApiClientError('missing', 404, [
+        { code: 'SESSION_NOT_FOUND', message: 'Session not found', field: null },
+      ])
+    )
+    const refetchInterval = capturedRefetchInterval()
+
+    expect(
+      refetchInterval({
+        state: { status: 'error', data: undefined },
+      } as never)
+    ).toBe(false)
+  })
+
   it('does not fetch when disabled', () => {
     renderHook(() => useSessionStatus('c1', 's1', false), { wrapper })
     expect(apiClient.get).not.toHaveBeenCalled()

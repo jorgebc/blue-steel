@@ -1,5 +1,6 @@
 package com.bluesteel.adapters.out.persistence.session;
 
+import com.bluesteel.application.model.session.DeleteFailedSessionResult;
 import com.bluesteel.application.port.out.session.SessionRepository;
 import com.bluesteel.domain.session.Session;
 import com.bluesteel.domain.session.SessionStatus;
@@ -82,7 +83,7 @@ public class SessionPersistenceAdapter implements SessionRepository {
 
   @Override
   @Transactional
-  public DeleteFailedResult deleteFailedSession(
+  public DeleteFailedSessionResult deleteFailedSession(
       UUID sessionId, UUID campaignId, UUID currentAttemptId) {
     try {
       List<LockedSession> locked =
@@ -100,20 +101,20 @@ public class SessionPersistenceAdapter implements SessionRepository {
               sessionId,
               campaignId);
       if (locked.isEmpty()) {
-        return DeleteFailedResult.NOT_FOUND;
+        return DeleteFailedSessionResult.NOT_FOUND;
       }
       LockedSession session = locked.getFirst();
       if (!"failed".equals(session.status())) {
-        return DeleteFailedResult.INVALID_STATUS;
+        return DeleteFailedSessionResult.INVALID_STATUS;
       }
       if (session.attemptId() == null
           || currentAttemptId == null
           || !session.attemptId().equals(currentAttemptId)) {
-        return DeleteFailedResult.ATTEMPT_MISMATCH;
+        return DeleteFailedSessionResult.ATTEMPT_MISMATCH;
       }
 
       if (hasProtectedReferences(sessionId, campaignId)) {
-        return DeleteFailedResult.BLOCKED;
+        return DeleteFailedSessionResult.BLOCKED;
       }
 
       jdbcTemplate.update("DELETE FROM narrative_blocks WHERE session_id = ?", sessionId);
@@ -127,9 +128,11 @@ public class SessionPersistenceAdapter implements SessionRepository {
               sessionId,
               campaignId,
               currentAttemptId);
-      return deleted == 1 ? DeleteFailedResult.DELETED : DeleteFailedResult.ATTEMPT_MISMATCH;
+      return deleted == 1
+          ? DeleteFailedSessionResult.DELETED
+          : DeleteFailedSessionResult.ATTEMPT_MISMATCH;
     } catch (DataAccessException ex) {
-      return DeleteFailedResult.BLOCKED;
+      return DeleteFailedSessionResult.BLOCKED;
     }
   }
 

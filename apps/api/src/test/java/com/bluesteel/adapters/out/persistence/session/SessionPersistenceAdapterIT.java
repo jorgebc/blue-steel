@@ -6,7 +6,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import com.bluesteel.TestcontainersPostgresBaseIT;
 import com.bluesteel.adapters.out.persistence.campaign.CampaignPersistenceAdapter;
 import com.bluesteel.adapters.out.persistence.user.UserPersistenceAdapter;
-import com.bluesteel.application.port.out.session.SessionRepository;
+import com.bluesteel.application.model.session.DeleteFailedSessionResult;
 import com.bluesteel.domain.campaign.Campaign;
 import com.bluesteel.domain.session.Session;
 import com.bluesteel.domain.session.SessionStatus;
@@ -383,7 +383,7 @@ class SessionPersistenceAdapterIT extends TestcontainersPostgresBaseIT {
         failed.id());
 
     assertThat(adapter.deleteFailedSession(failed.id(), campaignId, attemptId))
-        .isEqualTo(SessionRepository.DeleteFailedResult.DELETED);
+        .isEqualTo(DeleteFailedSessionResult.DELETED);
     assertThat(adapter.findById(failed.id())).isEmpty();
     assertThat(
             jdbcTemplate.queryForObject(
@@ -411,7 +411,7 @@ class SessionPersistenceAdapterIT extends TestcontainersPostgresBaseIT {
         failed.id());
 
     assertThat(adapter.deleteFailedSession(failed.id(), campaignId, attemptId))
-        .isEqualTo(SessionRepository.DeleteFailedResult.BLOCKED);
+        .isEqualTo(DeleteFailedSessionResult.BLOCKED);
     assertThat(adapter.findById(failed.id())).isPresent();
   }
 
@@ -433,7 +433,7 @@ class SessionPersistenceAdapterIT extends TestcontainersPostgresBaseIT {
         failed.id());
 
     assertThat(adapter.deleteFailedSession(failed.id(), campaignId, attemptId))
-        .isEqualTo(SessionRepository.DeleteFailedResult.BLOCKED);
+        .isEqualTo(DeleteFailedSessionResult.BLOCKED);
     assertThat(adapter.findById(failed.id())).isPresent();
   }
 
@@ -456,7 +456,7 @@ class SessionPersistenceAdapterIT extends TestcontainersPostgresBaseIT {
         vector);
 
     assertThat(adapter.deleteFailedSession(failed.id(), campaignId, attemptId))
-        .isEqualTo(SessionRepository.DeleteFailedResult.BLOCKED);
+        .isEqualTo(DeleteFailedSessionResult.BLOCKED);
     assertThat(adapter.findById(failed.id())).isPresent();
   }
 
@@ -480,7 +480,7 @@ class SessionPersistenceAdapterIT extends TestcontainersPostgresBaseIT {
         citations);
 
     assertThat(adapter.deleteFailedSession(failed.id(), campaignId, attemptId))
-        .isEqualTo(SessionRepository.DeleteFailedResult.BLOCKED);
+        .isEqualTo(DeleteFailedSessionResult.BLOCKED);
     assertThat(adapter.findById(failed.id())).isPresent();
   }
 
@@ -492,11 +492,11 @@ class SessionPersistenceAdapterIT extends TestcontainersPostgresBaseIT {
     adapter.save(failed);
 
     assertThat(adapter.deleteFailedSession(failed.id(), campaignId, UUID.randomUUID()))
-        .isEqualTo(SessionRepository.DeleteFailedResult.ATTEMPT_MISMATCH);
+        .isEqualTo(DeleteFailedSessionResult.ATTEMPT_MISMATCH);
     assertThat(adapter.deleteFailedSession(failed.id(), campaignId, attemptId))
-        .isEqualTo(SessionRepository.DeleteFailedResult.DELETED);
+        .isEqualTo(DeleteFailedSessionResult.DELETED);
     assertThat(adapter.deleteFailedSession(failed.id(), campaignId, attemptId))
-        .isEqualTo(SessionRepository.DeleteFailedResult.NOT_FOUND);
+        .isEqualTo(DeleteFailedSessionResult.NOT_FOUND);
   }
 
   @Test
@@ -506,11 +506,128 @@ class SessionPersistenceAdapterIT extends TestcontainersPostgresBaseIT {
     Session failed = failedSession(attemptId);
     adapter.save(failed);
     assertThat(adapter.deleteFailedSession(failed.id(), campaignId, attemptId))
-        .isEqualTo(SessionRepository.DeleteFailedResult.DELETED);
+        .isEqualTo(DeleteFailedSessionResult.DELETED);
 
     assertThat(adapter.saveFailureAttempt(failed.id(), attemptId, "PIPELINE_TIMEOUT", "RECOVERY"))
         .isZero();
     assertThat(adapter.findById(failed.id())).isEmpty();
+  }
+
+  @Test
+  @DisplayName("should reject old-attempt writes after a successful retry claim")
+  void retryClaim_oldAttemptWritesAreRejected() {
+    Instant now = Instant.now().truncatedTo(ChronoUnit.MICROS);
+    UUID oldAttemptId = UUID.randomUUID();
+    UUID newAttemptId = UUID.randomUUID();
+    Session failed =
+        Session.reconstitute(
+            UUID.randomUUID(),
+            campaignId,
+            ownerId,
+            SessionStatus.FAILED,
+            null,
+            "PIPELINE_TIMEOUT",
+            null,
+            null,
+            now,
+            now,
+            1,
+            oldAttemptId,
+            "RECOVERY");
+    adapter.save(failed);
+
+    assertThat(
+            adapter.claimRetryAttempt(
+                failed.id(), campaignId, oldAttemptId, 1, "PIPELINE_TIMEOUT", newAttemptId))
+        .isEqualTo(1);
+    assertThat(adapter.saveDraftAttempt(failed.id(), oldAttemptId, "{\"oldAttempt\":true}"))
+        .isZero();
+    assertThat(
+            adapter.saveFailureAttempt(
+                failed.id(), oldAttemptId, "EXTRACTION_FAILED", "EXTRACTION"))
+        .isZero();
+
+    Map<String, Object> row =
+        jdbcTemplate.queryForMap(
+            "SELECT status, attempt_count, attempt_id, diff_payload, failure_reason "
+                + "FROM sessions WHERE id = ?",
+            failed.id());
+    assertThat(row.get("status")).isEqualTo("processing");
+    assertThat(row.get("attempt_count")).isEqualTo(2);
+    assertThat(row.get("attempt_id")).isEqualTo(newAttemptId);
+    assertThat(row.get("diff_payload")).isNull();
+    assertThat(row.get("failure_reason")).isNull();
+  }
+
+  @Test
+  @DisplayName("should map an active-session conflict against concurrent retry to an index race")
+  void retryClaim_activeSessionRace_hasExactlyOneWinner() throws Exception {
+    Instant now = Instant.now().truncatedTo(ChronoUnit.MICROS);
+    UUID oldAttemptId = UUID.randomUUID();
+    UUID retryAttemptId = UUID.randomUUID();
+    Session failed =
+        Session.reconstitute(
+            UUID.randomUUID(),
+            campaignId,
+            ownerId,
+            SessionStatus.FAILED,
+            null,
+            "PIPELINE_TIMEOUT",
+            null,
+            null,
+            now,
+            now,
+            1,
+            oldAttemptId,
+            "RECOVERY");
+    adapter.save(failed);
+
+    CountDownLatch ready = new CountDownLatch(2);
+    CountDownLatch start = new CountDownLatch(1);
+    ExecutorService executor = Executors.newFixedThreadPool(2);
+    try {
+      Future<Integer> retry =
+          executor.submit(
+              () -> {
+                ready.countDown();
+                start.await();
+                return adapter.claimRetryAttempt(
+                    failed.id(), campaignId, oldAttemptId, 1, "PIPELINE_TIMEOUT", retryAttemptId);
+              });
+      Future<Integer> activeInsert =
+          executor.submit(
+              () -> {
+                ready.countDown();
+                start.await();
+                try {
+                  Session active = Session.create(UUID.randomUUID(), campaignId, ownerId, now);
+                  active.startProcessing();
+                  adapter.save(active);
+                  return 1;
+                } catch (DataIntegrityViolationException ex) {
+                  return 0;
+                }
+              });
+
+      ready.await();
+      start.countDown();
+      int retryResult = retry.get();
+      int activeResult = activeInsert.get();
+
+      assertThat(retryResult + activeResult).isGreaterThanOrEqualTo(1);
+      assertThat(retryResult + activeResult).isLessThanOrEqualTo(1);
+      if (retryResult == 1) {
+        assertThat(activeResult).isZero();
+        assertThat(adapter.findById(failed.id()).orElseThrow().status())
+            .isEqualTo(SessionStatus.PROCESSING);
+      } else {
+        assertThat(activeResult).isEqualTo(1);
+        assertThat(adapter.findById(failed.id()).orElseThrow().status())
+            .isEqualTo(SessionStatus.FAILED);
+      }
+    } finally {
+      executor.shutdownNow();
+    }
   }
 
   @Test
@@ -524,7 +641,7 @@ class SessionPersistenceAdapterIT extends TestcontainersPostgresBaseIT {
     CountDownLatch start = new CountDownLatch(1);
     ExecutorService executor = Executors.newFixedThreadPool(2);
     try {
-      Future<SessionRepository.DeleteFailedResult> delete =
+      Future<DeleteFailedSessionResult> delete =
           executor.submit(
               () -> {
                 ready.countDown();
@@ -555,10 +672,10 @@ class SessionPersistenceAdapterIT extends TestcontainersPostgresBaseIT {
 
       ready.await();
       start.countDown();
-      SessionRepository.DeleteFailedResult deleteResult = delete.get();
+      DeleteFailedSessionResult deleteResult = delete.get();
       boolean proposalCommitted = proposalInsert.get();
 
-      if (deleteResult == SessionRepository.DeleteFailedResult.DELETED) {
+      if (deleteResult == DeleteFailedSessionResult.DELETED) {
         assertThat(proposalCommitted).isFalse();
         assertThat(
                 jdbcTemplate.queryForObject(
@@ -567,7 +684,7 @@ class SessionPersistenceAdapterIT extends TestcontainersPostgresBaseIT {
                     failed.id()))
             .isZero();
       } else {
-        assertThat(deleteResult).isEqualTo(SessionRepository.DeleteFailedResult.BLOCKED);
+        assertThat(deleteResult).isEqualTo(DeleteFailedSessionResult.BLOCKED);
         assertThat(proposalCommitted).isTrue();
         assertThat(
                 jdbcTemplate.queryForObject(

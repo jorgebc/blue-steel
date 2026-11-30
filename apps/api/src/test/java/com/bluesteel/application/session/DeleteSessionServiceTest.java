@@ -4,6 +4,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
+import com.bluesteel.application.model.session.DeleteFailedSessionResult;
 import com.bluesteel.application.port.out.campaign.CampaignMembershipPort;
 import com.bluesteel.application.port.out.session.SessionRepository;
 import com.bluesteel.application.service.session.DeleteSessionService;
@@ -51,7 +52,7 @@ class DeleteSessionServiceTest {
     Session failed = failedSession();
     when(sessionRepository.findById(SESSION_ID)).thenReturn(Optional.of(failed));
     when(sessionRepository.deleteFailedSession(SESSION_ID, CAMPAIGN_ID, ATTEMPT_ID))
-        .thenReturn(SessionRepository.DeleteFailedResult.DELETED);
+        .thenReturn(DeleteFailedSessionResult.DELETED);
 
     sut.delete(SESSION_ID, CALLER_ID, CAMPAIGN_ID);
 
@@ -118,7 +119,7 @@ class DeleteSessionServiceTest {
         .thenReturn(Optional.of(CampaignRole.GM));
     when(sessionRepository.findById(SESSION_ID)).thenReturn(Optional.of(failedSession()));
     when(sessionRepository.deleteFailedSession(SESSION_ID, CAMPAIGN_ID, ATTEMPT_ID))
-        .thenReturn(SessionRepository.DeleteFailedResult.BLOCKED);
+        .thenReturn(DeleteFailedSessionResult.BLOCKED);
 
     assertThatThrownBy(() -> sut.delete(SESSION_ID, CALLER_ID, CAMPAIGN_ID))
         .isInstanceOf(SessionDeleteBlockedException.class);

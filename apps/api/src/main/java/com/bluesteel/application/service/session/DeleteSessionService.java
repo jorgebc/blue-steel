@@ -1,5 +1,6 @@
 package com.bluesteel.application.service.session;
 
+import com.bluesteel.application.model.session.DeleteFailedSessionResult;
 import com.bluesteel.application.port.in.session.DeleteSessionUseCase;
 import com.bluesteel.application.port.out.campaign.CampaignMembershipPort;
 import com.bluesteel.application.port.out.session.SessionRepository;
@@ -55,7 +56,7 @@ public class DeleteSessionService implements DeleteSessionUseCase {
           "SESSION_INVALID_STATUS", "Only draft or failed sessions may be deleted");
     }
 
-    SessionRepository.DeleteFailedResult result =
+    DeleteFailedSessionResult result =
         sessionRepository.deleteFailedSession(sessionId, campaignId, session.attemptId());
     switch (result) {
       case DELETED -> {}

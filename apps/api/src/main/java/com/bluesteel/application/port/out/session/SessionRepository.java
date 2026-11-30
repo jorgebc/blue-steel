@@ -1,5 +1,6 @@
 package com.bluesteel.application.port.out.session;
 
+import com.bluesteel.application.model.session.DeleteFailedSessionResult;
 import com.bluesteel.domain.session.Session;
 import java.util.List;
 import java.util.Optional;
@@ -7,14 +8,6 @@ import java.util.UUID;
 
 /** Driven port for persisting and querying {@link Session} aggregates. */
 public interface SessionRepository {
-
-  enum DeleteFailedResult {
-    DELETED,
-    NOT_FOUND,
-    INVALID_STATUS,
-    ATTEMPT_MISMATCH,
-    BLOCKED
-  }
 
   /** Persists a new or updated session. */
   void save(Session session);
@@ -44,7 +37,8 @@ public interface SessionRepository {
   Optional<Session> findById(UUID id);
 
   /** Deletes an eligible failed session and its narrative in one guarded transaction. */
-  DeleteFailedResult deleteFailedSession(UUID sessionId, UUID campaignId, UUID currentAttemptId);
+  DeleteFailedSessionResult deleteFailedSession(
+      UUID sessionId, UUID campaignId, UUID currentAttemptId);
 
   /**
    * Returns one offset-paginated page of the campaign's sessions, ordered by sequence number (nulls
