@@ -109,15 +109,21 @@ export function useSubmitSession(campaignId: string) {
 }
 
 /**
- * Polls a session's status, refetching every 2s only while `PROCESSING`; any
- * terminal state stops the polling. Disabled until `enabled` is true.
+ * Polls a session's status every 2s while it is `PENDING` or `PROCESSING`.
+ * Terminal states, fetch errors, and 404 responses stop polling.
  */
 export function useSessionStatus(campaignId: string, sessionId: string, enabled: boolean) {
   return useQuery({
     queryKey: sessionKeys.status(campaignId, sessionId),
     queryFn: () => getSessionStatus(campaignId, sessionId),
     enabled,
-    refetchInterval: (query) => (query.state.data?.status === 'PROCESSING' ? 2000 : false),
+    retry: false,
+    refetchInterval: (query) =>
+      query.state.status === 'error'
+        ? false
+        : query.state.data?.status === 'PENDING' || query.state.data?.status === 'PROCESSING'
+          ? 2000
+          : false,
   })
 }
 

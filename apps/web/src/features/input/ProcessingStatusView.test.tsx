@@ -48,6 +48,14 @@ describe('ProcessingStatusView', () => {
     expect(mockNavigate).not.toHaveBeenCalled()
   })
 
+  it('renders the processing skeleton while the session is PENDING', () => {
+    mockStatus({ data: statusData({ status: 'PENDING' }), isError: false })
+
+    render(<ProcessingStatusView campaignId="c1" sessionId="s1" />)
+
+    expect(screen.getByText('Processing your session…')).toBeInTheDocument()
+  })
+
   it('navigates to the diff review when the session reaches DRAFT', async () => {
     mockStatus({ data: statusData({ status: 'DRAFT' }), isError: false })
 
@@ -56,12 +64,13 @@ describe('ProcessingStatusView', () => {
     await waitFor(() => expect(mockNavigate).toHaveBeenCalledWith('/campaigns/c1/sessions/s1/diff'))
   })
 
-  it('shows an error banner with the failure reason and message when FAILED', () => {
+  it('shows localized safe failure copy without raw exception text when FAILED', () => {
     mockStatus({
       data: statusData({
         status: 'FAILED',
-        failureReason: 'PIPELINE_NOT_IMPLEMENTED',
-        message: 'The extraction pipeline is not available yet.',
+        failureReason: 'EXTRACTION_FAILED',
+        failureStage: 'EXTRACTION',
+        message: 'raw provider exception text',
       }),
       isError: false,
     })
@@ -69,8 +78,8 @@ describe('ProcessingStatusView', () => {
     render(<ProcessingStatusView campaignId="c1" sessionId="s1" />)
 
     const banner = screen.getByRole('alert')
-    expect(banner).toHaveTextContent('PIPELINE_NOT_IMPLEMENTED')
-    expect(banner).toHaveTextContent('The extraction pipeline is not available yet.')
+    expect(banner).toHaveTextContent('Narrative extraction failed')
+    expect(banner).not.toHaveTextContent('raw provider exception text')
   })
 
   it('shows an error banner when the status request fails', () => {

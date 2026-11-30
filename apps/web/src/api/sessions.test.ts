@@ -520,6 +520,11 @@ describe('useSessionStatus refetchInterval', () => {
     expect(refetchInterval(queryWithStatus('PROCESSING'))).toBe(2000)
   })
 
+  it('polls every 2000ms while the session is PENDING', () => {
+    const refetchInterval = capturedRefetchInterval()
+    expect(refetchInterval(queryWithStatus('PENDING'))).toBe(2000)
+  })
+
   it('stops polling once the session reaches a terminal state', () => {
     const refetchInterval = capturedRefetchInterval()
     expect(refetchInterval(queryWithStatus('DRAFT'))).toBe(false)

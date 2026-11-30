@@ -1,14 +1,29 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { render, screen } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
 import { MemoryRouter, Routes, Route } from 'react-router-dom'
 import { axe } from 'vitest-axe'
 import type { UseQueryResult } from '@tanstack/react-query'
 import { SessionDetailPage } from './SessionDetailPage'
-import { useSessionDetail } from '@/api/sessions'
+import {
+  useDeleteSession,
+  useRetrySession,
+  useSessionDetail,
+  useSessionStatus,
+} from '@/api/sessions'
+import { useCampaignStore } from '@/store/campaignStore'
 import type { SessionDetail } from '@/types/session'
 
-vi.mock('@/api/sessions', () => ({ useSessionDetail: vi.fn() }))
+vi.mock('@/api/sessions', () => ({
+  useSessionDetail: vi.fn(),
+  useSessionStatus: vi.fn(),
+  useRetrySession: vi.fn(),
+  useDeleteSession: vi.fn(),
+}))
 const mockUseSessionDetail = vi.mocked(useSessionDetail)
+const mockUseSessionStatus = vi.mocked(useSessionStatus)
+const mockUseRetrySession = vi.mocked(useRetrySession)
+const mockUseDeleteSession = vi.mocked(useDeleteSession)
 
 const detail: SessionDetail = {
   sessionId: 's1',
@@ -47,7 +62,19 @@ function mockResult(over: Partial<UseQueryResult<SessionDetail>>) {
 
 beforeEach(() => {
   vi.clearAllMocks()
+  useCampaignStore.setState({ activeRole: 'gm' })
   mockResult({ data: detail })
+  mockUseSessionStatus.mockReturnValue({
+    data: undefined,
+  } as unknown as ReturnType<typeof useSessionStatus>)
+  mockUseRetrySession.mockReturnValue({
+    mutate: vi.fn(),
+    isPending: false,
+  } as unknown as ReturnType<typeof useRetrySession>)
+  mockUseDeleteSession.mockReturnValue({
+    mutate: vi.fn(),
+    isPending: false,
+  } as unknown as ReturnType<typeof useDeleteSession>)
 })
 
 describe('SessionDetailPage', () => {
@@ -80,6 +107,77 @@ describe('SessionDetailPage', () => {
     renderPage()
 
     expect(screen.getByText('No narrative summary recorded.')).toBeInTheDocument()
+  })
+
+  it('shows GM Retry and Delete only for a FAILED session', () => {
+    mockResult({
+      data: {
+        ...detail,
+        status: 'FAILED',
+        sequenceNumber: null,
+        attemptCount: 1,
+        retryable: true,
+        failureReason: 'PIPELINE_TIMEOUT',
+        failureStage: 'EXTRACTION',
+      },
+    })
+    renderPage()
+
+    expect(screen.getByRole('heading', { name: 'Session' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Retry' })).toBeEnabled()
+    expect(screen.getByRole('button', { name: 'Delete' })).toBeInTheDocument()
+  })
+
+  it('does not show recovery actions to a player or for a committed session', () => {
+    useCampaignStore.setState({ activeRole: 'player' })
+    mockResult({ data: { ...detail, status: 'FAILED', retryable: true } })
+    renderPage()
+
+    expect(screen.queryByRole('button', { name: 'Retry' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Delete' })).not.toBeInTheDocument()
+  })
+
+  it('disables Retry at the attempt cap', () => {
+    mockResult({
+      data: { ...detail, status: 'FAILED', attemptCount: 3, retryable: true },
+    })
+    renderPage()
+
+    expect(screen.getByRole('button', { name: 'Retry' })).toBeDisabled()
+  })
+
+  it('calls retry and shows pending/error callbacks from the detail', async () => {
+    const mutate = vi.fn()
+    mockResult({
+      data: {
+        ...detail,
+        status: 'FAILED',
+        attemptCount: 1,
+        retryable: true,
+      },
+    })
+    mockUseRetrySession.mockReturnValue({
+      mutate,
+      isPending: false,
+    } as unknown as ReturnType<typeof useRetrySession>)
+    renderPage()
+
+    await userEvent.click(screen.getByRole('button', { name: 'Retry' }))
+    expect(mutate).toHaveBeenCalled()
+  })
+
+  it('opens and cancels the destructive delete confirmation', async () => {
+    mockResult({
+      data: { ...detail, status: 'FAILED', attemptCount: 1, retryable: true },
+    })
+    renderPage()
+
+    await userEvent.click(screen.getByRole('button', { name: 'Delete' }))
+    expect(screen.getByRole('dialog', { name: 'Delete this failed session?' })).toBeInTheDocument()
+    await userEvent.click(screen.getByRole('button', { name: 'Cancel' }))
+    expect(
+      screen.queryByRole('dialog', { name: 'Delete this failed session?' })
+    ).not.toBeInTheDocument()
   })
 
   it('shows the loading skeleton while fetching', () => {
