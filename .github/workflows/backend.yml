@@ -51,6 +51,11 @@ jobs:
         working-directory: apps/api
         run: mvn test
 
+      - name: Start Docker for Testcontainers
+        run: |
+          sudo systemctl start docker
+          docker info
+
       - name: Integration tests (Testcontainers, D-056)
         working-directory: apps/api
         run: mvn verify
