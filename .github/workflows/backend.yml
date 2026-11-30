@@ -58,7 +58,9 @@ jobs:
 
       - name: Integration tests (Testcontainers, D-056)
         working-directory: apps/api
-        run: mvn verify
+        env:
+          DOCKER_HOST: unix:///var/run/docker.sock
+        run: mvn verify -DDOCKER_HOST=unix:///var/run/docker.sock
 
       - name: Mutation tests — domain core (PITest, D-036)
         working-directory: apps/api
