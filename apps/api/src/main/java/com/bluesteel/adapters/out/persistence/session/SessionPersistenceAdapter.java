@@ -7,8 +7,10 @@ import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
 import org.springframework.context.annotation.Lazy;
+import org.springframework.dao.DataAccessException;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Sort;
+import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -17,9 +19,12 @@ import org.springframework.transaction.annotation.Transactional;
 public class SessionPersistenceAdapter implements SessionRepository {
 
   private final SessionJpaRepository jpaRepository;
+  private final JdbcTemplate jdbcTemplate;
 
-  public SessionPersistenceAdapter(@Lazy SessionJpaRepository jpaRepository) {
+  public SessionPersistenceAdapter(
+      @Lazy SessionJpaRepository jpaRepository, @Lazy JdbcTemplate jdbcTemplate) {
     this.jpaRepository = jpaRepository;
+    this.jdbcTemplate = jdbcTemplate;
   }
 
   @Override
@@ -73,6 +78,123 @@ public class SessionPersistenceAdapter implements SessionRepository {
   @Override
   public Optional<Session> findById(UUID id) {
     return jpaRepository.findById(id).map(this::toDomain);
+  }
+
+  @Override
+  @Transactional
+  public DeleteFailedResult deleteFailedSession(
+      UUID sessionId, UUID campaignId, UUID currentAttemptId) {
+    try {
+      List<LockedSession> locked =
+          jdbcTemplate.query(
+              """
+              SELECT status, attempt_id
+              FROM sessions
+              WHERE id = ? AND campaign_id = ?
+              FOR UPDATE
+              """,
+              (rs, rowNum) -> {
+                return new LockedSession(
+                    rs.getString("status"), rs.getObject("attempt_id", UUID.class));
+              },
+              sessionId,
+              campaignId);
+      if (locked.isEmpty()) {
+        return DeleteFailedResult.NOT_FOUND;
+      }
+      LockedSession session = locked.getFirst();
+      if (!"failed".equals(session.status())) {
+        return DeleteFailedResult.INVALID_STATUS;
+      }
+      if (session.attemptId() == null
+          || currentAttemptId == null
+          || !session.attemptId().equals(currentAttemptId)) {
+        return DeleteFailedResult.ATTEMPT_MISMATCH;
+      }
+
+      if (hasProtectedReferences(sessionId, campaignId)) {
+        return DeleteFailedResult.BLOCKED;
+      }
+
+      jdbcTemplate.update("DELETE FROM narrative_blocks WHERE session_id = ?", sessionId);
+      int deleted =
+          jdbcTemplate.update(
+              """
+              DELETE FROM sessions
+              WHERE id = ? AND campaign_id = ? AND status = 'failed'
+                AND attempt_id IS NOT DISTINCT FROM ?
+              """,
+              sessionId,
+              campaignId,
+              currentAttemptId);
+      return deleted == 1 ? DeleteFailedResult.DELETED : DeleteFailedResult.ATTEMPT_MISMATCH;
+    } catch (DataAccessException ex) {
+      return DeleteFailedResult.BLOCKED;
+    }
+  }
+
+  private boolean hasProtectedReferences(UUID sessionId, UUID campaignId) {
+    Boolean proposal =
+        jdbcTemplate.queryForObject(
+            "SELECT EXISTS (SELECT 1 FROM proposals WHERE session_id = ?)",
+            Boolean.class,
+            sessionId);
+    if (Boolean.TRUE.equals(proposal)) {
+      return true;
+    }
+
+    Boolean worldState =
+        jdbcTemplate.queryForObject(
+            """
+            SELECT EXISTS (
+              SELECT 1 FROM actors WHERE created_in_session_id = ?
+              UNION ALL SELECT 1 FROM actor_versions WHERE session_id = ?
+              UNION ALL SELECT 1 FROM spaces WHERE created_in_session_id = ?
+              UNION ALL SELECT 1 FROM space_versions WHERE session_id = ?
+              UNION ALL SELECT 1 FROM events WHERE created_in_session_id = ?
+              UNION ALL SELECT 1 FROM event_versions WHERE session_id = ?
+              UNION ALL SELECT 1 FROM relations WHERE created_in_session_id = ?
+              UNION ALL SELECT 1 FROM relation_versions WHERE session_id = ?
+              UNION ALL SELECT 1 FROM entity_embeddings WHERE session_id = ?
+            )
+            """,
+            Boolean.class,
+            sessionId,
+            sessionId,
+            sessionId,
+            sessionId,
+            sessionId,
+            sessionId,
+            sessionId,
+            sessionId,
+            sessionId);
+    if (Boolean.TRUE.equals(worldState)) {
+      return true;
+    }
+
+    Boolean citation =
+        jdbcTemplate.queryForObject(
+            """
+            SELECT EXISTS (
+              SELECT 1
+              FROM query_log
+              WHERE campaign_id = ?
+                AND citations IS NOT NULL
+                AND CASE
+                  WHEN jsonb_typeof(citations) = 'array'
+                  THEN EXISTS (
+                    SELECT 1
+                    FROM jsonb_array_elements(citations) item
+                    WHERE item ->> 'sessionId' = CAST(? AS text)
+                  )
+                  ELSE TRUE
+                END
+            )
+            """,
+            Boolean.class,
+            campaignId,
+            sessionId);
+    return Boolean.TRUE.equals(citation);
   }
 
   @Override
@@ -137,4 +259,6 @@ public class SessionPersistenceAdapter implements SessionRepository {
         s.attemptId(),
         s.failureStage());
   }
+
+  private record LockedSession(String status, UUID attemptId) {}
 }

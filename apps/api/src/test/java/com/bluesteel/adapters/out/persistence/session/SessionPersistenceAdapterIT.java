@@ -6,12 +6,14 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import com.bluesteel.TestcontainersPostgresBaseIT;
 import com.bluesteel.adapters.out.persistence.campaign.CampaignPersistenceAdapter;
 import com.bluesteel.adapters.out.persistence.user.UserPersistenceAdapter;
+import com.bluesteel.application.port.out.session.SessionRepository;
 import com.bluesteel.domain.campaign.Campaign;
 import com.bluesteel.domain.session.Session;
 import com.bluesteel.domain.session.SessionStatus;
 import com.bluesteel.domain.user.User;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
+import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -362,6 +364,239 @@ class SessionPersistenceAdapterIT extends TestcontainersPostgresBaseIT {
     } finally {
       executor.shutdownNow();
     }
+  }
+
+  @Test
+  @DisplayName(
+      "should delete a failed session and its narrative when no protected references exist")
+  void deleteFailedSession_noReferences_removesSessionAndNarrative() {
+    UUID attemptId = UUID.randomUUID();
+    Session failed = failedSession(attemptId);
+    adapter.save(failed);
+    jdbcTemplate.update(
+        """
+        INSERT INTO narrative_blocks
+          (id, session_id, raw_summary_text, token_count, created_at)
+        VALUES (?, ?, 'raw summary', 2, now())
+        """,
+        UUID.randomUUID(),
+        failed.id());
+
+    assertThat(adapter.deleteFailedSession(failed.id(), campaignId, attemptId))
+        .isEqualTo(SessionRepository.DeleteFailedResult.DELETED);
+    assertThat(adapter.findById(failed.id())).isEmpty();
+    assertThat(
+            jdbcTemplate.queryForObject(
+                "SELECT count(*) FROM narrative_blocks WHERE session_id = ?",
+                Integer.class,
+                failed.id()))
+        .isZero();
+  }
+
+  @Test
+  @DisplayName("should block deletion when a proposal references the failed session")
+  void deleteFailedSession_proposalReference_isBlocked() {
+    UUID attemptId = UUID.randomUUID();
+    Session failed = failedSession(attemptId);
+    adapter.save(failed);
+    jdbcTemplate.update(
+        """
+        INSERT INTO proposals
+          (id, campaign_id, author_id, status, created_at, session_id)
+        VALUES (?, ?, ?, 'open', now(), ?)
+        """,
+        UUID.randomUUID(),
+        campaignId,
+        ownerId,
+        failed.id());
+
+    assertThat(adapter.deleteFailedSession(failed.id(), campaignId, attemptId))
+        .isEqualTo(SessionRepository.DeleteFailedResult.BLOCKED);
+    assertThat(adapter.findById(failed.id())).isPresent();
+  }
+
+  @Test
+  @DisplayName("should block deletion when a cascade-backed world-state row references the session")
+  void deleteFailedSession_worldStateReference_isBlocked() {
+    UUID attemptId = UUID.randomUUID();
+    Session failed = failedSession(attemptId);
+    adapter.save(failed);
+    jdbcTemplate.update(
+        """
+        INSERT INTO actors
+          (id, campaign_id, owner_id, name, created_at, created_in_session_id)
+        VALUES (?, ?, ?, 'Protected Actor', now(), ?)
+        """,
+        UUID.randomUUID(),
+        campaignId,
+        ownerId,
+        failed.id());
+
+    assertThat(adapter.deleteFailedSession(failed.id(), campaignId, attemptId))
+        .isEqualTo(SessionRepository.DeleteFailedResult.BLOCKED);
+    assertThat(adapter.findById(failed.id())).isPresent();
+  }
+
+  @Test
+  @DisplayName("should block deletion when an entity embedding references the session")
+  void deleteFailedSession_embeddingReference_isBlocked() {
+    UUID attemptId = UUID.randomUUID();
+    Session failed = failedSession(attemptId);
+    adapter.save(failed);
+    String vector = "[" + String.join(",", Collections.nCopies(1024, "0")) + "]";
+    jdbcTemplate.update(
+        """
+        INSERT INTO entity_embeddings
+          (id, entity_type, entity_id, entity_version_id, session_id, embedding, created_at)
+        VALUES (?, 'actor', ?, NULL, ?, ?::vector, now())
+        """,
+        UUID.randomUUID(),
+        UUID.randomUUID(),
+        failed.id(),
+        vector);
+
+    assertThat(adapter.deleteFailedSession(failed.id(), campaignId, attemptId))
+        .isEqualTo(SessionRepository.DeleteFailedResult.BLOCKED);
+    assertThat(adapter.findById(failed.id())).isPresent();
+  }
+
+  @Test
+  @DisplayName("should block deletion when query-citation JSON references the session")
+  void deleteFailedSession_queryCitation_isBlocked() {
+    UUID attemptId = UUID.randomUUID();
+    Session failed = failedSession(attemptId);
+    adapter.save(failed);
+    String citations =
+        "[{\"sessionId\":\"" + failed.id() + "\",\"sequenceNumber\":1,\"snippet\":\"grounded\"}]";
+    jdbcTemplate.update(
+        """
+        INSERT INTO query_log
+          (id, campaign_id, asker_id, question, answer, citations, created_at)
+        VALUES (?, ?, ?, 'question', 'answer', ?::jsonb, now())
+        """,
+        UUID.randomUUID(),
+        campaignId,
+        ownerId,
+        citations);
+
+    assertThat(adapter.deleteFailedSession(failed.id(), campaignId, attemptId))
+        .isEqualTo(SessionRepository.DeleteFailedResult.BLOCKED);
+    assertThat(adapter.findById(failed.id())).isPresent();
+  }
+
+  @Test
+  @DisplayName("should reject stale or repeated failed-session deletion")
+  void deleteFailedSession_wrongAttemptAndRepeat_areRejected() {
+    UUID attemptId = UUID.randomUUID();
+    Session failed = failedSession(attemptId);
+    adapter.save(failed);
+
+    assertThat(adapter.deleteFailedSession(failed.id(), campaignId, UUID.randomUUID()))
+        .isEqualTo(SessionRepository.DeleteFailedResult.ATTEMPT_MISMATCH);
+    assertThat(adapter.deleteFailedSession(failed.id(), campaignId, attemptId))
+        .isEqualTo(SessionRepository.DeleteFailedResult.DELETED);
+    assertThat(adapter.deleteFailedSession(failed.id(), campaignId, attemptId))
+        .isEqualTo(SessionRepository.DeleteFailedResult.NOT_FOUND);
+  }
+
+  @Test
+  @DisplayName("should reject late failure writes after failed-session deletion")
+  void deleteFailedSession_lateFailureWrite_cannotRecreateOrUpdate() {
+    UUID attemptId = UUID.randomUUID();
+    Session failed = failedSession(attemptId);
+    adapter.save(failed);
+    assertThat(adapter.deleteFailedSession(failed.id(), campaignId, attemptId))
+        .isEqualTo(SessionRepository.DeleteFailedResult.DELETED);
+
+    assertThat(adapter.saveFailureAttempt(failed.id(), attemptId, "PIPELINE_TIMEOUT", "RECOVERY"))
+        .isZero();
+    assertThat(adapter.findById(failed.id())).isEmpty();
+  }
+
+  @Test
+  @DisplayName("should serialize concurrent proposal creation against the delete eligibility audit")
+  void deleteFailedSession_concurrentProposalCreation_cannotRacePastGuard() throws Exception {
+    UUID attemptId = UUID.randomUUID();
+    Session failed = failedSession(attemptId);
+    adapter.save(failed);
+
+    CountDownLatch ready = new CountDownLatch(2);
+    CountDownLatch start = new CountDownLatch(1);
+    ExecutorService executor = Executors.newFixedThreadPool(2);
+    try {
+      Future<SessionRepository.DeleteFailedResult> delete =
+          executor.submit(
+              () -> {
+                ready.countDown();
+                start.await();
+                return adapter.deleteFailedSession(failed.id(), campaignId, attemptId);
+              });
+      Future<Boolean> proposalInsert =
+          executor.submit(
+              () -> {
+                ready.countDown();
+                start.await();
+                try {
+                  jdbcTemplate.update(
+                      """
+                      INSERT INTO proposals
+                        (id, campaign_id, author_id, status, created_at, session_id)
+                      VALUES (?, ?, ?, 'open', now(), ?)
+                      """,
+                      UUID.randomUUID(),
+                      campaignId,
+                      ownerId,
+                      failed.id());
+                  return true;
+                } catch (DataIntegrityViolationException ex) {
+                  return false;
+                }
+              });
+
+      ready.await();
+      start.countDown();
+      SessionRepository.DeleteFailedResult deleteResult = delete.get();
+      boolean proposalCommitted = proposalInsert.get();
+
+      if (deleteResult == SessionRepository.DeleteFailedResult.DELETED) {
+        assertThat(proposalCommitted).isFalse();
+        assertThat(
+                jdbcTemplate.queryForObject(
+                    "SELECT count(*) FROM proposals WHERE session_id = ?",
+                    Integer.class,
+                    failed.id()))
+            .isZero();
+      } else {
+        assertThat(deleteResult).isEqualTo(SessionRepository.DeleteFailedResult.BLOCKED);
+        assertThat(proposalCommitted).isTrue();
+        assertThat(
+                jdbcTemplate.queryForObject(
+                    "SELECT count(*) FROM proposals WHERE session_id = ?",
+                    Integer.class,
+                    failed.id()))
+            .isEqualTo(1);
+      }
+    } finally {
+      executor.shutdownNow();
+    }
+  }
+
+  private Session failedSession(UUID attemptId) {
+    Instant now = Instant.now().truncatedTo(ChronoUnit.MICROS);
+    return Session.reconstitute(
+        UUID.randomUUID(),
+        campaignId,
+        ownerId,
+        SessionStatus.FAILED,
+        null,
+        "PIPELINE_TIMEOUT",
+        null,
+        null,
+        now,
+        now,
+        1,
+        attemptId,
+        "RECOVERY");
   }
 
   private Session committedSession(int sequenceNumber, Instant now) {

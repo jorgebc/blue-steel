@@ -18,6 +18,7 @@ import com.bluesteel.application.model.session.SessionStatusView;
 import com.bluesteel.application.model.session.SubmitSessionCommand;
 import com.bluesteel.application.model.session.SubmitSessionResult;
 import com.bluesteel.application.port.in.session.CommitSessionUseCase;
+import com.bluesteel.application.port.in.session.DeleteSessionUseCase;
 import com.bluesteel.application.port.in.session.DiscardSessionUseCase;
 import com.bluesteel.application.port.in.session.GetSessionDetailUseCase;
 import com.bluesteel.application.port.in.session.GetSessionDiffUseCase;
@@ -57,6 +58,7 @@ public class SessionController {
   private final GetSessionDiffUseCase getSessionDiffUseCase;
   private final CommitSessionUseCase commitSessionUseCase;
   private final RetrySessionUseCase retrySessionUseCase;
+  private final DeleteSessionUseCase deleteSessionUseCase;
 
   public SessionController(
       SubmitSessionUseCase submitSessionUseCase,
@@ -66,7 +68,8 @@ public class SessionController {
       DiscardSessionUseCase discardSessionUseCase,
       GetSessionDiffUseCase getSessionDiffUseCase,
       CommitSessionUseCase commitSessionUseCase,
-      RetrySessionUseCase retrySessionUseCase) {
+      RetrySessionUseCase retrySessionUseCase,
+      DeleteSessionUseCase deleteSessionUseCase) {
     this.submitSessionUseCase = submitSessionUseCase;
     this.listSessionsUseCase = listSessionsUseCase;
     this.getSessionDetailUseCase = getSessionDetailUseCase;
@@ -75,6 +78,7 @@ public class SessionController {
     this.getSessionDiffUseCase = getSessionDiffUseCase;
     this.commitSessionUseCase = commitSessionUseCase;
     this.retrySessionUseCase = retrySessionUseCase;
+    this.deleteSessionUseCase = deleteSessionUseCase;
   }
 
   /** Submits a new session narrative; returns 202 Accepted with sessionId and initial status. */
@@ -173,7 +177,7 @@ public class SessionController {
   @DeleteMapping("/{sid}")
   public ResponseEntity<ApiResponse<Void>> discard(@PathVariable UUID id, @PathVariable UUID sid) {
     UUID callerId = resolveCallerId();
-    discardSessionUseCase.discard(sid, callerId, id);
+    deleteSessionUseCase.delete(sid, callerId, id);
     return ResponseEntity.ok(ApiResponse.success(null));
   }
 

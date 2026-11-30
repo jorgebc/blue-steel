@@ -30,6 +30,7 @@ import com.bluesteel.application.port.in.campaign.ListCampaignsUseCase;
 import com.bluesteel.application.port.in.campaign.RemoveMemberUseCase;
 import com.bluesteel.application.port.in.health.CheckHealthUseCase;
 import com.bluesteel.application.port.in.session.CommitSessionUseCase;
+import com.bluesteel.application.port.in.session.DeleteSessionUseCase;
 import com.bluesteel.application.port.in.session.DiscardSessionUseCase;
 import com.bluesteel.application.port.in.session.GetSessionDetailUseCase;
 import com.bluesteel.application.port.in.session.GetSessionDiffUseCase;
@@ -44,7 +45,8 @@ import com.bluesteel.application.port.in.user.InvitePlatformUserUseCase;
 import com.bluesteel.application.port.in.user.SearchUsersUseCase;
 import com.bluesteel.domain.exception.ActiveSessionExistsException;
 import com.bluesteel.domain.exception.CommitValidationException;
-import com.bluesteel.domain.exception.InvalidSessionStateTransitionException;
+import com.bluesteel.domain.exception.SessionDeleteBlockedException;
+import com.bluesteel.domain.exception.SessionDeletePreconditionException;
 import com.bluesteel.domain.exception.SessionNotFoundException;
 import com.bluesteel.domain.exception.SessionRetryInProgressException;
 import com.bluesteel.domain.exception.SessionRetryPreconditionException;
@@ -102,6 +104,7 @@ class SessionControllerTest {
   @MockitoBean private GetSessionDetailUseCase getSessionDetailUseCase;
   @MockitoBean private GetSessionStatusUseCase getSessionStatusUseCase;
   @MockitoBean private DiscardSessionUseCase discardSessionUseCase;
+  @MockitoBean private DeleteSessionUseCase deleteSessionUseCase;
   @MockitoBean private GetSessionDiffUseCase getSessionDiffUseCase;
   @MockitoBean private CommitSessionUseCase commitSessionUseCase;
   @MockitoBean private RetrySessionUseCase retrySessionUseCase;
@@ -358,17 +361,19 @@ class SessionControllerTest {
   }
 
   @Test
-  @DisplayName("should return 409 when session is not in DRAFT status on discard")
+  @DisplayName("should return 422 when session is in an unsupported status")
   @WithMockUser(username = "00000000-0000-0000-0000-000000000001", roles = "USER")
-  void discard_sessionNotDraft_returns409() throws Exception {
-    doThrow(new InvalidSessionStateTransitionException("discard requires DRAFT but was FAILED"))
-        .when(discardSessionUseCase)
-        .discard(SESSION_ID, CALLER_ID, CAMPAIGN_ID);
+  void discard_sessionNotDraft_returns422() throws Exception {
+    doThrow(
+            new SessionDeletePreconditionException(
+                "SESSION_INVALID_STATUS", "Only draft or failed sessions may be deleted"))
+        .when(deleteSessionUseCase)
+        .delete(SESSION_ID, CALLER_ID, CAMPAIGN_ID);
 
     mockMvc
         .perform(delete("/api/v1/campaigns/{id}/sessions/{sid}", CAMPAIGN_ID, SESSION_ID))
-        .andExpect(status().isConflict())
-        .andExpect(jsonPath("$.errors[0].code").value("INVALID_SESSION_STATE"));
+        .andExpect(status().isUnprocessableEntity())
+        .andExpect(jsonPath("$.errors[0].code").value("SESSION_INVALID_STATUS"));
   }
 
   @Test
@@ -376,13 +381,43 @@ class SessionControllerTest {
   @WithMockUser(username = "00000000-0000-0000-0000-000000000001", roles = "USER")
   void discard_sessionNotFound_returns404() throws Exception {
     doThrow(new SessionNotFoundException("Session not found: " + SESSION_ID))
-        .when(discardSessionUseCase)
-        .discard(SESSION_ID, CALLER_ID, CAMPAIGN_ID);
+        .when(deleteSessionUseCase)
+        .delete(SESSION_ID, CALLER_ID, CAMPAIGN_ID);
 
     mockMvc
         .perform(delete("/api/v1/campaigns/{id}/sessions/{sid}", CAMPAIGN_ID, SESSION_ID))
         .andExpect(status().isNotFound())
         .andExpect(jsonPath("$.errors[0].code").value("SESSION_NOT_FOUND"));
+  }
+
+  @Test
+  @DisplayName("should return 409 with SESSION_DELETE_BLOCKED for protected references")
+  @WithMockUser(username = "00000000-0000-0000-0000-000000000001", roles = "USER")
+  void delete_failedSessionProtected_returns409() throws Exception {
+    doThrow(new SessionDeleteBlockedException())
+        .when(deleteSessionUseCase)
+        .delete(SESSION_ID, CALLER_ID, CAMPAIGN_ID);
+
+    mockMvc
+        .perform(delete("/api/v1/campaigns/{id}/sessions/{sid}", CAMPAIGN_ID, SESSION_ID))
+        .andExpect(status().isConflict())
+        .andExpect(jsonPath("$.errors[0].code").value("SESSION_DELETE_BLOCKED"));
+  }
+
+  @Test
+  @DisplayName("should return 422 with SESSION_INVALID_STATUS for unsupported delete states")
+  @WithMockUser(username = "00000000-0000-0000-0000-000000000001", roles = "USER")
+  void delete_unsupportedState_returns422() throws Exception {
+    doThrow(
+            new SessionDeletePreconditionException(
+                "SESSION_INVALID_STATUS", "Only draft or failed sessions may be deleted"))
+        .when(deleteSessionUseCase)
+        .delete(SESSION_ID, CALLER_ID, CAMPAIGN_ID);
+
+    mockMvc
+        .perform(delete("/api/v1/campaigns/{id}/sessions/{sid}", CAMPAIGN_ID, SESSION_ID))
+        .andExpect(status().isUnprocessableEntity())
+        .andExpect(jsonPath("$.errors[0].code").value("SESSION_INVALID_STATUS"));
   }
 
   @Test
