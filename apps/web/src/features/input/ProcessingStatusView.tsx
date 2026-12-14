@@ -57,12 +57,27 @@ export function ProcessingStatusView({ campaignId, sessionId }: Props) {
   }
 
   if (data?.status === 'FAILED') {
-    const detail = [data.failureReason, data.message].filter(Boolean).join(' — ')
     const base = t('sessions.processingFailed')
+    const code = data.failureReason ?? ''
+    const stage = data.failureStage ?? ''
+    let failureKey = 'input.sessionFailure.failure.generic'
+    if (code === 'INVALID_INPUT' || code === 'CONFIGURATION_ERROR') {
+      failureKey = 'input.sessionFailure.failure.nonRetryable'
+    } else if (code === 'PIPELINE_TIMEOUT') {
+      failureKey = 'input.sessionFailure.failure.timeout'
+    } else if (code === 'PIPELINE_INTERRUPTED') {
+      failureKey = 'input.sessionFailure.failure.interrupted'
+    } else if (code === 'EXTRACTION_FAILED' || stage === 'EXTRACTION') {
+      failureKey = 'input.sessionFailure.failure.extraction'
+    } else if (code === 'ENTITY_RESOLUTION_FAILED' || stage === 'RESOLUTION') {
+      failureKey = 'input.sessionFailure.failure.analysis'
+    } else if (code === 'DIFF_GENERATION_FAILED' || stage === 'DIFF') {
+      failureKey = 'input.sessionFailure.failure.draft'
+    }
     return (
       <InlineBanner
         variant="error"
-        message={detail ? `${base}: ${detail}` : `${base}.`}
+        message={`${base}: ${t(failureKey)}`}
         onDismiss={() => setDismissed(true)}
       />
     )

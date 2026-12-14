@@ -28,11 +28,22 @@ public class SessionRecoveryAdapter implements SessionRecoveryPort {
     try {
       return jdbcTemplate.update(
           """
-          UPDATE sessions
+          WITH candidates AS (
+            SELECT id, attempt_id
+            FROM sessions
+            WHERE status = 'processing'
+              AND attempt_id IS NOT NULL
+              AND updated_at < now() - interval '10 minutes'
+          )
+          UPDATE sessions s
           SET status = 'failed',
               failure_reason = 'PIPELINE_INTERRUPTED',
+              failure_stage = 'RECOVERY',
               updated_at = now()
-          WHERE status = 'processing'
+          FROM candidates c
+          WHERE s.id = c.id
+            AND s.status = 'processing'
+            AND s.attempt_id = c.attempt_id
           """);
     } catch (BadSqlGrammarException e) {
       log.debug("Sessions table not yet present — skipping stuck-session recovery");
@@ -46,12 +57,22 @@ public class SessionRecoveryAdapter implements SessionRecoveryPort {
     try {
       return jdbcTemplate.update(
           """
-          UPDATE sessions
+          WITH candidates AS (
+            SELECT id, attempt_id
+            FROM sessions
+            WHERE status = 'processing'
+              AND attempt_id IS NOT NULL
+              AND updated_at < now() - make_interval(mins => ?)
+          )
+          UPDATE sessions s
           SET status = 'failed',
               failure_reason = 'PIPELINE_TIMEOUT',
+              failure_stage = 'RECOVERY',
               updated_at = now()
-          WHERE status = 'processing'
-            AND updated_at < now() - make_interval(mins => ?)
+          FROM candidates c
+          WHERE s.id = c.id
+            AND s.status = 'processing'
+            AND s.attempt_id = c.attempt_id
           """,
           timeoutMinutes);
     } catch (BadSqlGrammarException e) {

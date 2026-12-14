@@ -87,6 +87,39 @@ class GetSessionStatusServiceTest {
 
     assertThat(view.sessionId()).isEqualTo(SESSION_ID);
     assertThat(view.status()).isEqualTo(SessionStatus.FAILED);
-    assertThat(view.failureReason()).isEqualTo("PIPELINE_NOT_IMPLEMENTED");
+    assertThat(view.failureReason()).isEqualTo("UNKNOWN_FAILURE");
+    assertThat(view.attemptCount()).isZero();
+    assertThat(view.failureStage()).isNull();
+    assertThat(view.retryable()).isTrue();
+    assertThat(view.message()).isNull();
+  }
+
+  @Test
+  @DisplayName("should hide unknown failure details and enforce the retry attempt cap")
+  void getStatus_failedSessionAtCap_isNotRetryableAndSafe() {
+    when(membershipPort.resolveRole(CAMPAIGN_ID, CALLER_ID))
+        .thenReturn(Optional.of(CampaignRole.PLAYER));
+    Session session =
+        Session.reconstitute(
+            SESSION_ID,
+            CAMPAIGN_ID,
+            CALLER_ID,
+            SessionStatus.FAILED,
+            null,
+            "provider exception containing private data",
+            null,
+            null,
+            Instant.now(),
+            Instant.now(),
+            3,
+            UUID.randomUUID(),
+            "raw diagnostic text");
+    when(sessionRepository.findById(SESSION_ID)).thenReturn(Optional.of(session));
+
+    SessionStatusView view = sut.getStatus(SESSION_ID, CALLER_ID, CAMPAIGN_ID);
+
+    assertThat(view.failureReason()).isEqualTo("UNKNOWN_FAILURE");
+    assertThat(view.failureStage()).isEqualTo("UNKNOWN");
+    assertThat(view.retryable()).isFalse();
   }
 }

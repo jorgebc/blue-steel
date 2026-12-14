@@ -61,6 +61,24 @@ run_backend() {
   header "Backend CI checks (apps/api)"
   cd "$REPO_ROOT/apps/api"
 
+  if docker info >/dev/null 2>&1 || podman info >/dev/null 2>&1; then
+    :
+  elif command -v podman >/dev/null 2>&1 && [[ "${OSTYPE:-}" == msys* || "${OSTYPE:-}" == cygwin* ]]; then
+    podman_machine="$(podman machine list | awk '/\*/ { sub(/\*$/, "", $1); print $1; exit }')"
+    if [[ -z "$podman_machine" ]]; then
+      fail "No default Podman machine found — create one with: podman machine init"
+      return 1
+    fi
+    echo "  Docker is unavailable; starting Podman machine '$podman_machine' for Testcontainers"
+    podman machine start "$podman_machine" \
+      || { fail "Could not start Podman machine '$podman_machine'"; return 1; }
+    podman info >/dev/null 2>&1 \
+      || { fail "Podman did not become available — check: podman machine list"; return 1; }
+  else
+    fail "Docker is unavailable — start Docker Desktop or a Podman machine before running backend checks."
+    return 1
+  fi
+
   echo "  [1/4] spotless:check"
   mvn --no-transfer-progress spotless:check \
     || { fail "spotless:check failed — run: mvn spotless:apply -pl apps/api"; return 1; }

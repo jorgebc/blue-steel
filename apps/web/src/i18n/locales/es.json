@@ -201,7 +201,29 @@
     "editCard": "Editar {{name}}",
     "separateValues": "Separa los valores con comas",
     "discardTitle": "¿Descartar este borrador?",
-    "discardBody": "Esto no se puede deshacer. La revisión de la sesión se perderá y la campaña quedará desbloqueada para un nuevo envío."
+    "discardBody": "Esto no se puede deshacer. La revisión de la sesión se perderá y la campaña quedará desbloqueada para un nuevo envío.",
+    "sessionFailure": {
+      "retry": "Reintentar",
+      "retryPending": "Reintentando…",
+      "retryLimit": "Se alcanzó el límite de intentos.",
+      "retryError": "No se pudo reintentar esta sesión. Inténtalo de nuevo.",
+      "deleteFailed": "No se pudo eliminar esta sesión.",
+      "deleteTitle": "¿Eliminar esta sesión fallida?",
+      "deleteBody": "Esto elimina permanentemente {{sessionLabel}} y su entrada narrativa retenida. Esto no se puede deshacer.",
+      "deletePending": "Eliminando…",
+      "deleteError": "No se pudo eliminar esta sesión. Inténtalo de nuevo.",
+      "deleteBlocked": "Esta sesión no se puede eliminar porque está protegida por datos existentes de la campaña.",
+      "sequenceUnavailable": "Sesión",
+      "failure": {
+        "generic": "La sesión falló. Puedes reintentar si hay un reintento disponible.",
+        "extraction": "Falló la extracción narrativa. Puedes reintentar si está disponible.",
+        "analysis": "Falló el análisis de entidades. Puedes reintentar si está disponible.",
+        "draft": "No se pudo generar la revisión de la sesión. Puedes reintentar si está disponible.",
+        "timeout": "El procesamiento agotó el tiempo. Puedes reintentar si está disponible.",
+        "interrupted": "El procesamiento fue interrumpido. Puedes reintentar si está disponible.",
+        "nonRetryable": "Este error no se puede reintentar."
+      }
+    }
   },
   "campaigns": {
     "campaignFallback": "Campaña",

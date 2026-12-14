@@ -5,6 +5,7 @@ import type {
   DiffPayload,
   SessionAcceptedResponse,
   SessionDetail,
+  SessionRetryResponse,
   SessionStatusResponse,
   SessionSummary,
   SubmitSessionRequest,
@@ -82,6 +83,22 @@ export async function discardSession(campaignId: string, sessionId: string): Pro
   await apiClient.delete<void>(`/api/v1/campaigns/${campaignId}/sessions/${sessionId}`)
 }
 
+/** Retries a failed session from its retained narrative (GM only; 202 Accepted). */
+export async function retrySession(
+  campaignId: string,
+  sessionId: string
+): Promise<SessionRetryResponse> {
+  const res = await apiClient.post<SessionRetryResponse>(
+    `/api/v1/campaigns/${campaignId}/sessions/${sessionId}/retry`
+  )
+  return res.data
+}
+
+/** Deletes a failed session after backend fencing and protected-reference checks (GM only). */
+export async function deleteSession(campaignId: string, sessionId: string): Promise<void> {
+  await apiClient.delete<void>(`/api/v1/campaigns/${campaignId}/sessions/${sessionId}`)
+}
+
 /** Submits a session and refreshes the campaign's session cache on success. */
 export function useSubmitSession(campaignId: string) {
   const queryClient = useQueryClient()
@@ -92,15 +109,21 @@ export function useSubmitSession(campaignId: string) {
 }
 
 /**
- * Polls a session's status, refetching every 2s only while `PROCESSING`; any
- * terminal state stops the polling. Disabled until `enabled` is true.
+ * Polls a session's status every 2s while it is `PENDING` or `PROCESSING`.
+ * Terminal states, fetch errors, and 404 responses stop polling.
  */
 export function useSessionStatus(campaignId: string, sessionId: string, enabled: boolean) {
   return useQuery({
     queryKey: sessionKeys.status(campaignId, sessionId),
     queryFn: () => getSessionStatus(campaignId, sessionId),
     enabled,
-    refetchInterval: (query) => (query.state.data?.status === 'PROCESSING' ? 2000 : false),
+    retry: false,
+    refetchInterval: (query) =>
+      query.state.status === 'error'
+        ? false
+        : query.state.data?.status === 'PENDING' || query.state.data?.status === 'PROCESSING'
+          ? 2000
+          : false,
   })
 }
 
@@ -144,6 +167,58 @@ export function useDiscardSession(campaignId: string, sessionId: string) {
     mutationFn: () => discardSession(campaignId, sessionId),
     // Same reasoning as commit: avoid refetching the discarded session's diff (404).
     onSuccess: () => queryClient.invalidateQueries({ queryKey: sessionKeys.lists(campaignId) }),
+  })
+}
+
+/** Retries a failed session and updates processing state without changing either cache key shape. */
+export function useRetrySession(campaignId: string, sessionId: string) {
+  const queryClient = useQueryClient()
+  return useMutation({
+    mutationFn: () => retrySession(campaignId, sessionId),
+    onSuccess: (retry) => {
+      queryClient.setQueryData<SessionDetail>(
+        sessionKeys.detail(campaignId, sessionId),
+        (existing) =>
+          existing
+            ? {
+                ...existing,
+                status: 'PROCESSING',
+                attemptCount: retry.attemptCount,
+                failureReason: null,
+                failureStage: null,
+                retryable: false,
+              }
+            : existing
+      )
+      queryClient.setQueryData<SessionStatusResponse>(
+        sessionKeys.status(campaignId, sessionId),
+        (existing) =>
+          existing
+            ? {
+                ...existing,
+                status: 'PROCESSING',
+                attemptCount: retry.attemptCount,
+                failureReason: null,
+                failureStage: null,
+                retryable: false,
+              }
+            : existing
+      )
+      queryClient.invalidateQueries({ queryKey: sessionKeys.lists(campaignId) })
+    },
+  })
+}
+
+/** Deletes a failed session and removes all cached detail/status data for it. */
+export function useDeleteSession(campaignId: string, sessionId: string) {
+  const queryClient = useQueryClient()
+  return useMutation({
+    mutationFn: () => deleteSession(campaignId, sessionId),
+    onSuccess: () => {
+      queryClient.removeQueries({ queryKey: sessionKeys.detail(campaignId, sessionId) })
+      queryClient.removeQueries({ queryKey: sessionKeys.status(campaignId, sessionId) })
+      queryClient.invalidateQueries({ queryKey: sessionKeys.lists(campaignId) })
+    },
   })
 }
 

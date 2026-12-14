@@ -9,6 +9,8 @@ import com.bluesteel.domain.exception.SessionNotFoundException;
 import com.bluesteel.domain.exception.UnauthorizedException;
 import com.bluesteel.domain.session.NarrativeBlock;
 import com.bluesteel.domain.session.Session;
+import com.bluesteel.domain.session.SessionFailurePolicy;
+import com.bluesteel.domain.session.SessionStatus;
 import java.util.UUID;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -59,7 +61,11 @@ public class GetSessionDetailService implements GetSessionDetailUseCase {
         session.campaignId(),
         session.status(),
         session.sequenceNumber(),
-        session.failureReason(),
+        session.attemptCount(),
+        SessionFailurePolicy.safeFailureCode(session.failureReason()),
+        SessionFailurePolicy.safeFailureStage(session.failureStage()),
+        session.status() == SessionStatus.FAILED
+            && SessionFailurePolicy.isRetryable(session.failureReason(), session.attemptCount()),
         session.committedAt(),
         session.createdAt(),
         session.updatedAt(),

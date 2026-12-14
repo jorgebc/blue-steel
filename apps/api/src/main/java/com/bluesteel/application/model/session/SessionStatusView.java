@@ -5,4 +5,10 @@ import java.util.UUID;
 
 /** Read model returned by the session status use case. */
 public record SessionStatusView(
-    UUID sessionId, SessionStatus status, String failureReason, String message) {}
+    UUID sessionId,
+    SessionStatus status,
+    int attemptCount,
+    String failureReason,
+    String failureStage,
+    boolean retryable,
+    String message) {}

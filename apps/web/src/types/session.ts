@@ -22,8 +22,17 @@ export interface SessionAcceptedResponse {
 export interface SessionStatusResponse {
   sessionId: string
   status: SessionStatus
+  attemptCount: number
   failureReason: string | null
+  failureStage: string | null
+  retryable: boolean
   message: string | null
+}
+
+export interface SessionRetryResponse {
+  sessionId: string
+  status: 'PROCESSING'
+  attemptCount: number
 }
 
 // ─── Diff review (ARCHITECTURE §7.6) ─────────────────────────────────────────
@@ -132,7 +141,7 @@ export interface CommitPayload {
 export interface SessionSummary {
   sessionId: string
   status: SessionStatus
-  sequenceNumber: number
+  sequenceNumber: number | null
   committedAt: string | null
   createdAt: string
 }
@@ -149,7 +158,10 @@ export interface SessionDetail {
   campaignId: string
   status: SessionStatus
   sequenceNumber: number | null
+  attemptCount: number
   failureReason: string | null
+  failureStage: string | null
+  retryable: boolean
   committedAt: string | null
   createdAt: string
   updatedAt: string

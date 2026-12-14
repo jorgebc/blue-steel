@@ -6,20 +6,28 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import com.bluesteel.TestcontainersPostgresBaseIT;
 import com.bluesteel.adapters.out.persistence.campaign.CampaignPersistenceAdapter;
 import com.bluesteel.adapters.out.persistence.user.UserPersistenceAdapter;
+import com.bluesteel.application.model.session.DeleteFailedSessionResult;
 import com.bluesteel.domain.campaign.Campaign;
 import com.bluesteel.domain.session.Session;
 import com.bluesteel.domain.session.SessionStatus;
 import com.bluesteel.domain.user.User;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
+import java.util.Collections;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.dao.DataIntegrityViolationException;
+import org.springframework.jdbc.core.JdbcTemplate;
 
 @DisplayName("SessionPersistenceAdapter")
 class SessionPersistenceAdapterIT extends TestcontainersPostgresBaseIT {
@@ -27,6 +35,7 @@ class SessionPersistenceAdapterIT extends TestcontainersPostgresBaseIT {
   @Autowired private SessionPersistenceAdapter adapter;
   @Autowired private UserPersistenceAdapter userAdapter;
   @Autowired private CampaignPersistenceAdapter campaignAdapter;
+  @Autowired private JdbcTemplate jdbcTemplate;
 
   private UUID ownerId;
   private UUID campaignId;
@@ -242,6 +251,469 @@ class SessionPersistenceAdapterIT extends TestcontainersPostgresBaseIT {
     adapter.save(draft);
 
     assertThat(adapter.findLatestCommittedSessionId(campaignId)).contains(latest.id());
+  }
+
+  @Test
+  @DisplayName("should reject stale diff and failure writes from an old attempt")
+  void staleAttemptWrites_areRejected() {
+    Instant now = Instant.now().truncatedTo(ChronoUnit.MICROS);
+    Session session = Session.create(UUID.randomUUID(), campaignId, ownerId, now);
+    adapter.save(session);
+
+    UUID currentAttempt = UUID.randomUUID();
+    assertThat(adapter.claimInitialAttempt(session.id(), currentAttempt)).isEqualTo(1);
+    assertThat(adapter.saveDraftAttempt(session.id(), UUID.randomUUID(), "{}")).isEqualTo(0);
+    assertThat(
+            adapter.saveFailureAttempt(
+                session.id(), UUID.randomUUID(), "EXTRACTION_FAILED", "EXTRACTION"))
+        .isEqualTo(0);
+
+    Map<String, Object> row =
+        jdbcTemplate.queryForMap(
+            "SELECT status, attempt_id, failure_reason FROM sessions WHERE id = ?", session.id());
+    assertThat(row.get("status")).isEqualTo("processing");
+    assertThat(row.get("attempt_id")).isEqualTo(currentAttempt);
+    assertThat(row.get("failure_reason")).isNull();
+  }
+
+  @Test
+  @DisplayName("should allow exactly one concurrent initial attempt claim")
+  void duplicateInitialClaims_haveOneWinner() {
+    Instant now = Instant.now().truncatedTo(ChronoUnit.MICROS);
+    Session session = Session.create(UUID.randomUUID(), campaignId, ownerId, now);
+    adapter.save(session);
+
+    UUID firstAttempt = UUID.randomUUID();
+    UUID secondAttempt = UUID.randomUUID();
+    int first = adapter.claimInitialAttempt(session.id(), firstAttempt);
+    int second = adapter.claimInitialAttempt(session.id(), secondAttempt);
+
+    assertThat(first + second).isEqualTo(1);
+    assertThat(adapter.findById(session.id()).orElseThrow().status())
+        .isEqualTo(SessionStatus.PROCESSING);
+  }
+
+  @Test
+  @DisplayName("should allow exactly one concurrent retry claim for a failed session")
+  void duplicateRetryClaims_haveOneWinner() throws Exception {
+    Instant now = Instant.now().truncatedTo(ChronoUnit.MICROS);
+    UUID currentAttemptId = UUID.randomUUID();
+    Session failed =
+        Session.reconstitute(
+            UUID.randomUUID(),
+            campaignId,
+            ownerId,
+            SessionStatus.FAILED,
+            null,
+            "PIPELINE_TIMEOUT",
+            null,
+            null,
+            now,
+            now,
+            1,
+            currentAttemptId,
+            "RECOVERY");
+    adapter.save(failed);
+
+    UUID firstAttemptId = UUID.randomUUID();
+    UUID secondAttemptId = UUID.randomUUID();
+    CountDownLatch ready = new CountDownLatch(2);
+    CountDownLatch start = new CountDownLatch(1);
+    ExecutorService executor = Executors.newFixedThreadPool(2);
+    try {
+      Future<Integer> first =
+          executor.submit(
+              () -> {
+                ready.countDown();
+                start.await();
+                return adapter.claimRetryAttempt(
+                    failed.id(),
+                    campaignId,
+                    currentAttemptId,
+                    1,
+                    "PIPELINE_TIMEOUT",
+                    firstAttemptId);
+              });
+      Future<Integer> second =
+          executor.submit(
+              () -> {
+                ready.countDown();
+                start.await();
+                return adapter.claimRetryAttempt(
+                    failed.id(),
+                    campaignId,
+                    currentAttemptId,
+                    1,
+                    "PIPELINE_TIMEOUT",
+                    secondAttemptId);
+              });
+      ready.await();
+      start.countDown();
+
+      int firstResult = first.get();
+      int secondResult = second.get();
+
+      assertThat(firstResult + secondResult).isEqualTo(1);
+      Session claimed = adapter.findById(failed.id()).orElseThrow();
+      assertThat(claimed.status()).isEqualTo(SessionStatus.PROCESSING);
+      assertThat(claimed.attemptCount()).isEqualTo(2);
+      assertThat(claimed.attemptId()).isIn(firstAttemptId, secondAttemptId);
+      assertThat(claimed.failureReason()).isNull();
+      assertThat(claimed.failureStage()).isNull();
+      assertThat(claimed.diffPayload()).isNull();
+    } finally {
+      executor.shutdownNow();
+    }
+  }
+
+  @Test
+  @DisplayName(
+      "should delete a failed session and its narrative when no protected references exist")
+  void deleteFailedSession_noReferences_removesSessionAndNarrative() {
+    UUID attemptId = UUID.randomUUID();
+    Session failed = failedSession(attemptId);
+    adapter.save(failed);
+    jdbcTemplate.update(
+        """
+        INSERT INTO narrative_blocks
+          (id, session_id, raw_summary_text, token_count, created_at)
+        VALUES (?, ?, 'raw summary', 2, now())
+        """,
+        UUID.randomUUID(),
+        failed.id());
+
+    assertThat(adapter.deleteFailedSession(failed.id(), campaignId, attemptId))
+        .isEqualTo(DeleteFailedSessionResult.DELETED);
+    assertThat(adapter.findById(failed.id())).isEmpty();
+    assertThat(
+            jdbcTemplate.queryForObject(
+                "SELECT count(*) FROM narrative_blocks WHERE session_id = ?",
+                Integer.class,
+                failed.id()))
+        .isZero();
+  }
+
+  @Test
+  @DisplayName("should block deletion when a proposal references the failed session")
+  void deleteFailedSession_proposalReference_isBlocked() {
+    UUID attemptId = UUID.randomUUID();
+    Session failed = failedSession(attemptId);
+    adapter.save(failed);
+    jdbcTemplate.update(
+        """
+        INSERT INTO proposals
+          (id, campaign_id, author_id, status, created_at, session_id)
+        VALUES (?, ?, ?, 'open', now(), ?)
+        """,
+        UUID.randomUUID(),
+        campaignId,
+        ownerId,
+        failed.id());
+
+    assertThat(adapter.deleteFailedSession(failed.id(), campaignId, attemptId))
+        .isEqualTo(DeleteFailedSessionResult.BLOCKED);
+    assertThat(adapter.findById(failed.id())).isPresent();
+  }
+
+  @Test
+  @DisplayName("should block deletion when a cascade-backed world-state row references the session")
+  void deleteFailedSession_worldStateReference_isBlocked() {
+    UUID attemptId = UUID.randomUUID();
+    Session failed = failedSession(attemptId);
+    adapter.save(failed);
+    jdbcTemplate.update(
+        """
+        INSERT INTO actors
+          (id, campaign_id, owner_id, name, created_at, created_in_session_id)
+        VALUES (?, ?, ?, 'Protected Actor', now(), ?)
+        """,
+        UUID.randomUUID(),
+        campaignId,
+        ownerId,
+        failed.id());
+
+    assertThat(adapter.deleteFailedSession(failed.id(), campaignId, attemptId))
+        .isEqualTo(DeleteFailedSessionResult.BLOCKED);
+    assertThat(adapter.findById(failed.id())).isPresent();
+  }
+
+  @Test
+  @DisplayName("should block deletion when an entity embedding references the session")
+  void deleteFailedSession_embeddingReference_isBlocked() {
+    UUID attemptId = UUID.randomUUID();
+    Session failed = failedSession(attemptId);
+    adapter.save(failed);
+    String vector = "[" + String.join(",", Collections.nCopies(1024, "0")) + "]";
+    jdbcTemplate.update(
+        """
+        INSERT INTO entity_embeddings
+          (id, entity_type, entity_id, entity_version_id, session_id, embedding, created_at)
+        VALUES (?, 'actor', ?, NULL, ?, ?::vector, now())
+        """,
+        UUID.randomUUID(),
+        UUID.randomUUID(),
+        failed.id(),
+        vector);
+
+    assertThat(adapter.deleteFailedSession(failed.id(), campaignId, attemptId))
+        .isEqualTo(DeleteFailedSessionResult.BLOCKED);
+    assertThat(adapter.findById(failed.id())).isPresent();
+  }
+
+  @Test
+  @DisplayName("should block deletion when query-citation JSON references the session")
+  void deleteFailedSession_queryCitation_isBlocked() {
+    UUID attemptId = UUID.randomUUID();
+    Session failed = failedSession(attemptId);
+    adapter.save(failed);
+    String citations =
+        "[{\"sessionId\":\"" + failed.id() + "\",\"sequenceNumber\":1,\"snippet\":\"grounded\"}]";
+    jdbcTemplate.update(
+        """
+        INSERT INTO query_log
+          (id, campaign_id, asker_id, question, answer, citations, created_at)
+        VALUES (?, ?, ?, 'question', 'answer', ?::jsonb, now())
+        """,
+        UUID.randomUUID(),
+        campaignId,
+        ownerId,
+        citations);
+
+    assertThat(adapter.deleteFailedSession(failed.id(), campaignId, attemptId))
+        .isEqualTo(DeleteFailedSessionResult.BLOCKED);
+    assertThat(adapter.findById(failed.id())).isPresent();
+  }
+
+  @Test
+  @DisplayName("should reject stale or repeated failed-session deletion")
+  void deleteFailedSession_wrongAttemptAndRepeat_areRejected() {
+    UUID attemptId = UUID.randomUUID();
+    Session failed = failedSession(attemptId);
+    adapter.save(failed);
+
+    assertThat(adapter.deleteFailedSession(failed.id(), campaignId, UUID.randomUUID()))
+        .isEqualTo(DeleteFailedSessionResult.ATTEMPT_MISMATCH);
+    assertThat(adapter.deleteFailedSession(failed.id(), campaignId, attemptId))
+        .isEqualTo(DeleteFailedSessionResult.DELETED);
+    assertThat(adapter.deleteFailedSession(failed.id(), campaignId, attemptId))
+        .isEqualTo(DeleteFailedSessionResult.NOT_FOUND);
+  }
+
+  @Test
+  @DisplayName("should reject late failure writes after failed-session deletion")
+  void deleteFailedSession_lateFailureWrite_cannotRecreateOrUpdate() {
+    UUID attemptId = UUID.randomUUID();
+    Session failed = failedSession(attemptId);
+    adapter.save(failed);
+    assertThat(adapter.deleteFailedSession(failed.id(), campaignId, attemptId))
+        .isEqualTo(DeleteFailedSessionResult.DELETED);
+
+    assertThat(adapter.saveFailureAttempt(failed.id(), attemptId, "PIPELINE_TIMEOUT", "RECOVERY"))
+        .isZero();
+    assertThat(adapter.findById(failed.id())).isEmpty();
+  }
+
+  @Test
+  @DisplayName("should reject old-attempt writes after a successful retry claim")
+  void retryClaim_oldAttemptWritesAreRejected() {
+    Instant now = Instant.now().truncatedTo(ChronoUnit.MICROS);
+    UUID oldAttemptId = UUID.randomUUID();
+    UUID newAttemptId = UUID.randomUUID();
+    Session failed =
+        Session.reconstitute(
+            UUID.randomUUID(),
+            campaignId,
+            ownerId,
+            SessionStatus.FAILED,
+            null,
+            "PIPELINE_TIMEOUT",
+            null,
+            null,
+            now,
+            now,
+            1,
+            oldAttemptId,
+            "RECOVERY");
+    adapter.save(failed);
+
+    assertThat(
+            adapter.claimRetryAttempt(
+                failed.id(), campaignId, oldAttemptId, 1, "PIPELINE_TIMEOUT", newAttemptId))
+        .isEqualTo(1);
+    assertThat(adapter.saveDraftAttempt(failed.id(), oldAttemptId, "{\"oldAttempt\":true}"))
+        .isZero();
+    assertThat(
+            adapter.saveFailureAttempt(
+                failed.id(), oldAttemptId, "EXTRACTION_FAILED", "EXTRACTION"))
+        .isZero();
+
+    Map<String, Object> row =
+        jdbcTemplate.queryForMap(
+            "SELECT status, attempt_count, attempt_id, diff_payload, failure_reason "
+                + "FROM sessions WHERE id = ?",
+            failed.id());
+    assertThat(row.get("status")).isEqualTo("processing");
+    assertThat(row.get("attempt_count")).isEqualTo(2);
+    assertThat(row.get("attempt_id")).isEqualTo(newAttemptId);
+    assertThat(row.get("diff_payload")).isNull();
+    assertThat(row.get("failure_reason")).isNull();
+  }
+
+  @Test
+  @DisplayName("should map an active-session conflict against concurrent retry to an index race")
+  void retryClaim_activeSessionRace_hasExactlyOneWinner() throws Exception {
+    Instant now = Instant.now().truncatedTo(ChronoUnit.MICROS);
+    UUID oldAttemptId = UUID.randomUUID();
+    UUID retryAttemptId = UUID.randomUUID();
+    Session failed =
+        Session.reconstitute(
+            UUID.randomUUID(),
+            campaignId,
+            ownerId,
+            SessionStatus.FAILED,
+            null,
+            "PIPELINE_TIMEOUT",
+            null,
+            null,
+            now,
+            now,
+            1,
+            oldAttemptId,
+            "RECOVERY");
+    adapter.save(failed);
+
+    CountDownLatch ready = new CountDownLatch(2);
+    CountDownLatch start = new CountDownLatch(1);
+    ExecutorService executor = Executors.newFixedThreadPool(2);
+    try {
+      Future<Integer> retry =
+          executor.submit(
+              () -> {
+                ready.countDown();
+                start.await();
+                return adapter.claimRetryAttempt(
+                    failed.id(), campaignId, oldAttemptId, 1, "PIPELINE_TIMEOUT", retryAttemptId);
+              });
+      Future<Integer> activeInsert =
+          executor.submit(
+              () -> {
+                ready.countDown();
+                start.await();
+                try {
+                  Session active = Session.create(UUID.randomUUID(), campaignId, ownerId, now);
+                  active.startProcessing();
+                  adapter.save(active);
+                  return 1;
+                } catch (DataIntegrityViolationException ex) {
+                  return 0;
+                }
+              });
+
+      ready.await();
+      start.countDown();
+      int retryResult = retry.get();
+      int activeResult = activeInsert.get();
+
+      assertThat(retryResult + activeResult).isGreaterThanOrEqualTo(1);
+      assertThat(retryResult + activeResult).isLessThanOrEqualTo(1);
+      if (retryResult == 1) {
+        assertThat(activeResult).isZero();
+        assertThat(adapter.findById(failed.id()).orElseThrow().status())
+            .isEqualTo(SessionStatus.PROCESSING);
+      } else {
+        assertThat(activeResult).isEqualTo(1);
+        assertThat(adapter.findById(failed.id()).orElseThrow().status())
+            .isEqualTo(SessionStatus.FAILED);
+      }
+    } finally {
+      executor.shutdownNow();
+    }
+  }
+
+  @Test
+  @DisplayName("should serialize concurrent proposal creation against the delete eligibility audit")
+  void deleteFailedSession_concurrentProposalCreation_cannotRacePastGuard() throws Exception {
+    UUID attemptId = UUID.randomUUID();
+    Session failed = failedSession(attemptId);
+    adapter.save(failed);
+
+    CountDownLatch ready = new CountDownLatch(2);
+    CountDownLatch start = new CountDownLatch(1);
+    ExecutorService executor = Executors.newFixedThreadPool(2);
+    try {
+      Future<DeleteFailedSessionResult> delete =
+          executor.submit(
+              () -> {
+                ready.countDown();
+                start.await();
+                return adapter.deleteFailedSession(failed.id(), campaignId, attemptId);
+              });
+      Future<Boolean> proposalInsert =
+          executor.submit(
+              () -> {
+                ready.countDown();
+                start.await();
+                try {
+                  jdbcTemplate.update(
+                      """
+                      INSERT INTO proposals
+                        (id, campaign_id, author_id, status, created_at, session_id)
+                      VALUES (?, ?, ?, 'open', now(), ?)
+                      """,
+                      UUID.randomUUID(),
+                      campaignId,
+                      ownerId,
+                      failed.id());
+                  return true;
+                } catch (DataIntegrityViolationException ex) {
+                  return false;
+                }
+              });
+
+      ready.await();
+      start.countDown();
+      DeleteFailedSessionResult deleteResult = delete.get();
+      boolean proposalCommitted = proposalInsert.get();
+
+      if (deleteResult == DeleteFailedSessionResult.DELETED) {
+        assertThat(proposalCommitted).isFalse();
+        assertThat(
+                jdbcTemplate.queryForObject(
+                    "SELECT count(*) FROM proposals WHERE session_id = ?",
+                    Integer.class,
+                    failed.id()))
+            .isZero();
+      } else {
+        assertThat(deleteResult).isEqualTo(DeleteFailedSessionResult.BLOCKED);
+        assertThat(proposalCommitted).isTrue();
+        assertThat(
+                jdbcTemplate.queryForObject(
+                    "SELECT count(*) FROM proposals WHERE session_id = ?",
+                    Integer.class,
+                    failed.id()))
+            .isEqualTo(1);
+      }
+    } finally {
+      executor.shutdownNow();
+    }
+  }
+
+  private Session failedSession(UUID attemptId) {
+    Instant now = Instant.now().truncatedTo(ChronoUnit.MICROS);
+    return Session.reconstitute(
+        UUID.randomUUID(),
+        campaignId,
+        ownerId,
+        SessionStatus.FAILED,
+        null,
+        "PIPELINE_TIMEOUT",
+        null,
+        null,
+        now,
+        now,
+        1,
+        attemptId,
+        "RECOVERY");
   }
 
   private Session committedSession(int sequenceNumber, Instant now) {

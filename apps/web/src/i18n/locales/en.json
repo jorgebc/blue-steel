@@ -201,7 +201,29 @@
     "editCard": "Edit {{name}}",
     "separateValues": "Separate values with commas",
     "discardTitle": "Discard this draft?",
-    "discardBody": "This cannot be undone. The session review will be lost and the campaign unblocked for a new submission."
+    "discardBody": "This cannot be undone. The session review will be lost and the campaign unblocked for a new submission.",
+    "sessionFailure": {
+      "retry": "Retry",
+      "retryPending": "Retrying…",
+      "retryLimit": "The retry attempt limit has been reached.",
+      "retryError": "Could not retry this session. Please try again.",
+      "deleteFailed": "Could not delete this session.",
+      "deleteTitle": "Delete this failed session?",
+      "deleteBody": "This permanently deletes {{sessionLabel}} and its retained narrative input. This cannot be undone.",
+      "deletePending": "Deleting…",
+      "deleteError": "Could not delete this session. Please try again.",
+      "deleteBlocked": "This session cannot be deleted because it is protected by existing campaign data.",
+      "sequenceUnavailable": "Session",
+      "failure": {
+        "generic": "The session failed. You can retry if a retry is available.",
+        "extraction": "Narrative extraction failed. You can retry if available.",
+        "analysis": "Entity analysis failed. You can retry if available.",
+        "draft": "The session review could not be generated. You can retry if available.",
+        "timeout": "Processing timed out. You can retry if available.",
+        "interrupted": "Processing was interrupted. You can retry if available.",
+        "nonRetryable": "This failure is not retryable."
+      }
+    }
   },
   "campaigns": {
     "campaignFallback": "Campaign",

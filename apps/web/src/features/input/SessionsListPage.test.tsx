@@ -4,7 +4,13 @@ import userEvent from '@testing-library/user-event'
 import { MemoryRouter, Routes, Route } from 'react-router-dom'
 import { axe } from 'vitest-axe'
 import { SessionsListPage } from './SessionsListPage'
-import { useSessions, useDiscardSession } from '@/api/sessions'
+import {
+  useDeleteSession,
+  useDiscardSession,
+  useRetrySession,
+  useSessions,
+  useSessionStatus,
+} from '@/api/sessions'
 import { useCampaignStore } from '@/store/campaignStore'
 import type { SessionSummary } from '@/types/session'
 import type { UseMutationResult, UseQueryResult } from '@tanstack/react-query'
@@ -12,6 +18,9 @@ import type { UseMutationResult, UseQueryResult } from '@tanstack/react-query'
 vi.mock('@/api/sessions', () => ({
   useSessions: vi.fn(),
   useDiscardSession: vi.fn(),
+  useRetrySession: vi.fn(),
+  useDeleteSession: vi.fn(),
+  useSessionStatus: vi.fn(),
 }))
 
 vi.mock('@/store/campaignStore', () => ({
@@ -39,6 +48,9 @@ vi.mock('./components/DiscardConfirmOverlay', () => ({
 
 const mockUseSessions = vi.mocked(useSessions)
 const mockUseDiscardSession = vi.mocked(useDiscardSession)
+const mockUseRetrySession = vi.mocked(useRetrySession)
+const mockUseDeleteSession = vi.mocked(useDeleteSession)
+const mockUseSessionStatus = vi.mocked(useSessionStatus)
 const mockUseCampaignStore = vi.mocked(useCampaignStore)
 
 const committed: SessionSummary = {
@@ -86,6 +98,17 @@ beforeEach(() => {
     mutate: vi.fn(),
     isPending: false,
   } as unknown as UseMutationResult<void, Error, void>)
+  mockUseRetrySession.mockReturnValue({
+    mutate: vi.fn(),
+    isPending: false,
+  } as unknown as ReturnType<typeof useRetrySession>)
+  mockUseDeleteSession.mockReturnValue({
+    mutate: vi.fn(),
+    isPending: false,
+  } as unknown as UseMutationResult<void, Error, void>)
+  mockUseSessionStatus.mockReturnValue({
+    data: undefined,
+  } as unknown as ReturnType<typeof useSessionStatus>)
 })
 
 describe('SessionsListPage', () => {
@@ -194,6 +217,32 @@ describe('SessionsListPage', () => {
       renderPage()
 
       expect(screen.getAllByRole('button', { name: /discard/i })).toHaveLength(1)
+    })
+
+    it('shows GM Retry and Delete actions only for FAILED rows', () => {
+      mockUseSessionStatus.mockReturnValue({
+        data: {
+          sessionId: 's3',
+          status: 'FAILED',
+          attemptCount: 1,
+          failureReason: 'PIPELINE_TIMEOUT',
+          failureStage: 'EXTRACTION',
+          retryable: true,
+          message: null,
+        },
+      } as unknown as ReturnType<typeof useSessionStatus>)
+      renderPage()
+
+      expect(screen.getByRole('button', { name: 'Retry' })).toBeEnabled()
+      expect(screen.getByRole('button', { name: 'Delete' })).toBeInTheDocument()
+    })
+
+    it('hides Retry and Delete for players', () => {
+      mockUseCampaignStore.mockReturnValue('player')
+      renderPage()
+
+      expect(screen.queryByRole('button', { name: 'Retry' })).not.toBeInTheDocument()
+      expect(screen.queryByRole('button', { name: 'Delete' })).not.toBeInTheDocument()
     })
   })
 

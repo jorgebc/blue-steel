@@ -12,14 +12,14 @@ Session lifecycle: `PENDING → PROCESSING → DRAFT → COMMITTED` (or `FAILED`
 
 - **Use Case / Action:** Submit a session summary — ✅ Implemented
 - **Actor:** GM, Editor
-- **Functional Description:** The user pastes free-form session notes into a textarea. The backend validates campaign membership and role, enforces the one-active-draft rule (409 `ACTIVE_SESSION_EXISTS`), and checks the summary against a token budget (default 8000 tokens; 422 `SUMMARY_TOO_LARGE` with the limit shown in the UI). On success it persists the session (status `PENDING`) plus an immutable narrative block, fires the async pipeline, and returns 202 immediately. Players attempting submission get 403.
+- **Functional Description:** The user pastes free-form session notes into a textarea. The backend validates campaign membership and role, enforces the one-active-draft rule (409 `ACTIVE_SESSION_EXISTS`), and checks the summary against a token budget (default 8000 tokens; 400 `SUMMARY_TOO_LARGE` with the limit shown in the UI). On success it persists the session (status `PENDING`) plus an immutable narrative block, fires the async pipeline, and returns 202 immediately. Players attempting submission get 403.
 - **Technical Reference / Source Files:** `POST /api/v1/campaigns/{id}/sessions` — `apps/api/src/main/java/com/bluesteel/adapters/in/web/session/SessionController.java`, `apps/api/src/main/java/com/bluesteel/application/service/session/SubmitSessionService.java`, `apps/web/src/features/input/SubmitSessionPage.tsx`
 
 ---
 
 - **Use Case / Action:** Run the 4-stage extraction pipeline — ✅ Implemented
 - **Actor:** System (async event listener)
-- **Functional Description:** A post-commit `SessionSubmittedEvent` triggers the pipeline on a dedicated executor, running four sequential stages. Any stage failure marks the session `FAILED` with a machine-readable reason that the UI surfaces. All LLM-generated text — the narrative header, extracted entity names/descriptions, and conflict descriptions — is produced in the **campaign's content language** (EN/ES, D-099/D-103); see [campaign_management.md](campaign_management.md).
+- **Functional Description:** A post-commit `SessionSubmittedEvent` triggers the pipeline on a dedicated executor, running four sequential stages. Extraction, entity resolution, conflict detection, and diff generation record stage-specific safe failure codes and mark the session `FAILED` when persistence succeeds. Resolution and conflict handling are therefore represented in status/detail as `ENTITY_RESOLUTION_FAILED` / `CONFLICT_DETECTION_FAILED` with the matching stage. All LLM-generated text — the narrative header, extracted entity names/descriptions, and conflict descriptions — is produced in the **campaign's content language** (EN/ES, D-099/D-103); see [campaign_management.md](campaign_management.md).
   1. **Extraction** — one LLM call turns the narrative into candidate actors, spaces, events, relations, and entity mentions; the session moves to `PROCESSING`.
   2. **Entity resolution** — two-stage and cost-aware (D-041): each mention is embedded and compared to existing entities via pgvector similarity; mentions below the similarity floor (0.75) are classified NEW with no LLM call, while close candidates go to a second LLM call that returns MATCH / NEW / UNCERTAIN.
   3. **Conflict detection** — retrieves bounded world-state context via pgvector and asks the LLM for contradictions between the new narrative and established facts; skipped entirely when no MATCH-resolved entities exist (D-033/D-034). Warnings are non-blocking.
@@ -30,14 +30,14 @@ Session lifecycle: `PENDING → PROCESSING → DRAFT → COMMITTED` (or `FAILED`
 
 - **Use Case / Action:** Poll processing status — ✅ Implemented
 - **Actor:** System (frontend polling), on behalf of GM/Editor
-- **Functional Description:** After submission the UI polls a lightweight status endpoint with backoff, showing a skeleton (with accessible live-region updates) while `PROCESSING`. On `DRAFT` it auto-navigates to the diff review screen; on `FAILED` it shows the failure reason in an error banner.
+- **Functional Description:** After submission the UI polls a lightweight status endpoint every 2 seconds while `PENDING` or `PROCESSING`, showing a skeleton (with accessible live-region updates). Polling stops at `DRAFT`, `FAILED`, fetch errors, or 404. On `DRAFT` it auto-navigates to the diff review screen; on `FAILED` it shows the safe localized failure code/stage and never renders raw exception text.
 - **Technical Reference / Source Files:** `GET /api/v1/campaigns/{id}/sessions/{sid}/status` — `SessionController.java`, `apps/api/src/main/java/com/bluesteel/application/service/session/GetSessionStatusService.java`, `apps/web/src/features/input/ProcessingStatusView.tsx`
 
 ---
 
 - **Use Case / Action:** Recover sessions stuck in processing — ✅ Implemented
 - **Actor:** System (scheduled job)
-- **Functional Description:** A scheduler periodically (every 5 minutes by default) scans for sessions stuck in `PROCESSING` beyond the timeout threshold (10 minutes by default) and marks them `FAILED` with reason `PROCESSING_TIMEOUT`, unblocking the campaign's one-active-draft slot.
+- **Functional Description:** A scheduler periodically (every 5 minutes by default) scans for sessions stuck in `PROCESSING` beyond the timeout threshold (10 minutes by default) and marks the current attempt `FAILED` with safe reason `PIPELINE_TIMEOUT` and stage `RECOVERY`. Conditional attempt matching prevents stale workers or old recovery writes from overwriting a retried attempt.
 - **Technical Reference / Source Files:** `apps/api/src/main/java/com/bluesteel/application/service/session/SessionTimeoutRecoveryScheduler.java`
 
 ---
@@ -72,6 +72,20 @@ Session lifecycle: `PENDING → PROCESSING → DRAFT → COMMITTED` (or `FAILED`
 - **Actor:** GM (only — Editors cannot discard)
 - **Functional Description:** Abandons a `DRAFT` session after a confirmation overlay: status becomes `DISCARDED`, the diff payload is cleared, and the campaign's active-draft slot is freed. Available from the diff review screen and the sessions list.
 - **Technical Reference / Source Files:** `DELETE /api/v1/campaigns/{id}/sessions/{sid}` — `SessionController.java`, `apps/api/src/main/java/com/bluesteel/application/service/session/DiscardSessionService.java`, `apps/web/src/features/input/components/DiscardConfirmOverlay.tsx`
+
+---
+
+- **Use Case / Action:** Retry a failed session — ✅ Implemented
+- **Actor:** GM only
+- **Functional Description:** Restarts a retryable `FAILED` session from its retained `narrative_blocks.raw_summary_text`; it does not resume a stage or retry automatically. Retry claims increment the attempt count once, maximum three total attempts, and fence writes with a new attempt UUID. Unknown/transient failures remain retryable; permanent `INVALID_INPUT` / `CONFIGURATION_ERROR` failures do not. Concurrent retry and active-session conflicts return the documented 409 codes. The frontend updates detail/status caches to `PROCESSING` only after success and invalidates the session list.
+- **Technical Reference / Source Files:** `POST /api/v1/campaigns/{id}/sessions/{sid}/retry` — `apps/api/src/main/java/com/bluesteel/application/service/session/RetrySessionService.java`, `SessionRepository.claimRetryAttempt`, `SessionController.java`, `apps/web/src/api/sessions.ts`, `SessionDetailPage.tsx`, `SessionsListPage.tsx`
+
+---
+
+- **Use Case / Action:** Delete a failed session — ✅ Implemented
+- **Actor:** GM only
+- **Functional Description:** Physically removes only an eligible `FAILED` session and its retained narrative input after current-attempt fencing and fail-closed checks for proposals, world-state rows/versions, embeddings, and query-history citation JSON. Protected or inconclusive checks return `409 SESSION_DELETE_BLOCKED` without deleting or orphaning protected data; proposal and query `sessionId` provenance remains intact. Successful deletion removes detail/status cache entries in the frontend. Ordinary lists, exports, and entity appearances omit the absent row.
+- **Technical Reference / Source Files:** `DELETE /api/v1/campaigns/{id}/sessions/{sid}` — `apps/api/src/main/java/com/bluesteel/application/service/session/DeleteSessionService.java`, `SessionPersistenceAdapter.deleteFailedSession`, `SessionController.java`, `apps/web/src/api/sessions.ts`
 
 ---
 

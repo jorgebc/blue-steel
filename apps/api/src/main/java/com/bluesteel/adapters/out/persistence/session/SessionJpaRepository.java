@@ -5,10 +5,68 @@ import java.util.Optional;
 import java.util.UUID;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.jpa.repository.JpaRepository;
+import org.springframework.data.jpa.repository.Modifying;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 
 interface SessionJpaRepository extends JpaRepository<SessionJpaEntity, UUID> {
+
+  @Modifying
+  @Query(
+      value =
+          "UPDATE sessions SET status='processing', attempt_count=1, attempt_id=:attemptId, failure_reason=NULL, failure_stage=NULL, diff_payload=NULL, updated_at=now() "
+              + "WHERE id=:sessionId AND status='pending' AND attempt_count=0",
+      nativeQuery = true)
+  int claimInitialAttempt(@Param("sessionId") UUID sessionId, @Param("attemptId") UUID attemptId);
+
+  @Modifying
+  @Query(
+      value =
+          "UPDATE sessions SET status='processing', attempt_count=attempt_count+1, attempt_id=:newAttemptId, failure_reason=NULL, failure_stage=NULL, diff_payload=NULL, updated_at=now() "
+              + "WHERE id=:sessionId AND campaign_id=:campaignId AND status='failed' "
+              + "AND attempt_id IS NOT DISTINCT FROM :expectedAttemptId "
+              + "AND attempt_count=:expectedAttemptCount AND attempt_count < 3 "
+              + "AND failure_reason IS NOT DISTINCT FROM :expectedFailureReason "
+              + "AND (failure_reason IS NULL OR failure_reason NOT IN ('INVALID_INPUT','CONFIGURATION_ERROR'))",
+      nativeQuery = true)
+  int claimRetryAttempt(
+      @Param("sessionId") UUID sessionId,
+      @Param("campaignId") UUID campaignId,
+      @Param("expectedAttemptId") UUID expectedAttemptId,
+      @Param("expectedAttemptCount") int expectedAttemptCount,
+      @Param("expectedFailureReason") String expectedFailureReason,
+      @Param("newAttemptId") UUID newAttemptId);
+
+  @Modifying
+  @Query(
+      value =
+          "UPDATE sessions SET status='processing', updated_at=now() "
+              + "WHERE id=:sessionId AND status='processing' AND attempt_id=:attemptId",
+      nativeQuery = true)
+  int saveProcessingAttempt(@Param("sessionId") UUID sessionId, @Param("attemptId") UUID attemptId);
+
+  @Modifying
+  @Query(
+      value =
+          "UPDATE sessions SET status='draft', diff_payload=CAST(:diffPayload AS JSONB), failure_reason=NULL, failure_stage=NULL, updated_at=now() "
+              + "WHERE id=:sessionId AND status='processing' AND attempt_id=:attemptId",
+      nativeQuery = true)
+  int saveDraftAttempt(
+      @Param("sessionId") UUID sessionId,
+      @Param("attemptId") UUID attemptId,
+      @Param("diffPayload") String diffPayload);
+
+  @Modifying
+  @Query(
+      value =
+          "UPDATE sessions SET status='failed', failure_reason=:failureReason, failure_stage=:failureStage, updated_at=now() "
+              + "WHERE id=:sessionId AND status IN ('pending','processing') AND attempt_id=:attemptId",
+      nativeQuery = true)
+  int saveFailureAttempt(
+      @Param("sessionId") UUID sessionId,
+      @Param("attemptId") UUID attemptId,
+      @Param("failureReason") String failureReason,
+      @Param("failureStage") String failureStage);
 
   /** Returns the single session in {@code processing} or {@code draft} status for a campaign. */
   @Query(

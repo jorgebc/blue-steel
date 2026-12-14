@@ -12,6 +12,7 @@ import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Lazy;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Component;
+import org.springframework.transaction.annotation.Transactional;
 
 /**
  * JPA-backed implementation of {@link QueryLogRepository}. Maps the {@code citations} list to/from
@@ -40,7 +41,12 @@ public class QueryLogPersistenceAdapter implements QueryLogRepository {
   }
 
   @Override
+  @Transactional
   public void save(QueryLogEntry entry) {
+    for (UUID sessionId : entry.citations().stream().map(Citation::sessionId).distinct().toList()) {
+      jdbcTemplate.queryForObject(
+          "SELECT id FROM sessions WHERE id = ? FOR SHARE", UUID.class, sessionId);
+    }
     // Flush the insert before the raw-JDBC prune below: a JdbcTemplate query does not trigger
     // Hibernate's auto-flush, so without this the just-saved row would be invisible to the
     // retention DELETE and the log could transiently hold one row beyond the bound.

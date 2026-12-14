@@ -55,6 +55,32 @@ describe('FocusedOverlay', () => {
     expect(onClose).toHaveBeenCalledOnce()
   })
 
+  it('contains keyboard focus and restores it after closing', async () => {
+    const trigger = document.createElement('button')
+    trigger.textContent = 'Trigger'
+    document.body.appendChild(trigger)
+    trigger.focus()
+
+    const { rerender } = render(
+      <FocusedOverlay open onClose={vi.fn()} ariaLabel="Confirm">
+        <button type="button">Cancel</button>
+        <button type="button">Confirm</button>
+      </FocusedOverlay>
+    )
+
+    const buttons = screen.getAllByRole('button')
+    await userEvent.tab()
+    expect(buttons).toContain(document.activeElement)
+
+    rerender(
+      <FocusedOverlay open={false} onClose={vi.fn()} ariaLabel="Confirm">
+        <button type="button">Cancel</button>
+      </FocusedOverlay>
+    )
+    expect(document.activeElement).toBe(trigger)
+    document.body.removeChild(trigger)
+  })
+
   it('has no accessibility violations', async () => {
     const { container } = render(
       <FocusedOverlay open onClose={vi.fn()} ariaLabel="Edit entity">

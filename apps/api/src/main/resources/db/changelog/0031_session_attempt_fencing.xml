@@ -1,0 +1,41 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<databaseChangeLog
+    xmlns="http://www.liquibase.org/xml/ns/dbchangelog"
+    xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+    xsi:schemaLocation="http://www.liquibase.org/xml/ns/dbchangelog
+                        http://www.liquibase.org/xml/ns/dbchangelog/dbchangelog-latest.xsd">
+
+  <changeSet id="0031-session-attempt-fencing" author="jorge">
+    <addColumn tableName="sessions">
+      <column name="attempt_count" type="INTEGER" defaultValueNumeric="0">
+        <constraints nullable="false"/>
+      </column>
+      <column name="attempt_id" type="UUID">
+        <constraints nullable="true"/>
+      </column>
+      <column name="failure_stage" type="VARCHAR(64)">
+        <constraints nullable="true"/>
+      </column>
+    </addColumn>
+
+    <sql>
+      UPDATE sessions
+      SET attempt_count = 1,
+          attempt_id = md5(random()::text || clock_timestamp()::text)::uuid
+      WHERE status IN ('processing', 'draft', 'committed', 'failed', 'discarded');
+    </sql>
+
+    <sql>
+      ALTER TABLE sessions
+        ADD CONSTRAINT chk_sessions_attempt_count
+        CHECK (attempt_count >= 0);
+    </sql>
+
+    <rollback>
+      <sql>ALTER TABLE sessions DROP CONSTRAINT IF EXISTS chk_sessions_attempt_count;</sql>
+      <dropColumn tableName="sessions" columnName="failure_stage"/>
+      <dropColumn tableName="sessions" columnName="attempt_id"/>
+      <dropColumn tableName="sessions" columnName="attempt_count"/>
+    </rollback>
+  </changeSet>
+</databaseChangeLog>

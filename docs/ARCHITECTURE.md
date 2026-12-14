@@ -719,14 +719,15 @@ The session ingestion flow uses a staged endpoint sequence:
 |---|---|---|
 | `GET /api/v1/campaigns/{id}/sessions` | List all sessions ordered by `sequence_number`. Returns id, status, sequence_number, committed_at. Paginated. | campaign member |
 | `GET /api/v1/campaigns/{id}/sessions/{sid}` | Session detail including `sequence_number`, `status`, `committed_at`, and narrative block reference. | campaign member |
-| `DELETE /api/v1/campaigns/{id}/sessions/{sid}` | Discard a draft session. Sets `status = 'discarded'` and clears `diff_payload`. Only valid when `status = 'draft'`. The session row and `narrative_blocks` record are preserved — no physical deletion occurs. | gm |
+| `POST /api/v1/campaigns/{id}/sessions/{sid}/retry` | Retry a failed session from its retained narrative. Returns `202` after an atomic attempt claim, with `sessionId`, `status`, and `attemptCount`. Maximum three total attempts; no attempt UUID is exposed. | gm |
+| `DELETE /api/v1/campaigns/{id}/sessions/{sid}` | Discard a draft or guard-delete a failed session. Draft discard sets `status = 'discarded'` and clears `diff_payload`; a failed session is physically deleted only after attempt fencing and fail-closed protected-reference checks. | gm |
 
 **Ingestion flow:**
 
 | Step | Method + Path | Description |
 |---|---|---|
-| 1. Submit summary | `POST /api/v1/campaigns/{id}/sessions` | Accepts raw summary text; triggers async ingestion pipeline; returns `sessionId` and initial status `processing`. Rejected with `409` if another session is in `processing` or `draft` state. |
-| 2. Poll status | `GET /api/v1/campaigns/{id}/sessions/{sid}/status` | Returns current pipeline status: `processing` \| `draft` \| `committed` \| `failed` |
+| 1. Submit summary | `POST /api/v1/campaigns/{id}/sessions` | Accepts raw summary text; triggers async ingestion pipeline; returns `sessionId` and initial status `pending`. Oversized input is rejected with `400 SUMMARY_TOO_LARGE`. Rejected with `409` if another session is in `processing` or `draft` state. |
+| 2. Poll status | `GET /api/v1/campaigns/{id}/sessions/{sid}/status` | Returns `pending` \| `processing` \| `draft` \| `committed` \| `failed`. The frontend polls `pending` and `processing` every 2 seconds and stops at terminal states or an error/404. |
 | 3. Retrieve draft diff | `GET /api/v1/campaigns/{id}/sessions/{sid}/diff` | Returns the full structured diff payload when status is `draft` |
 | 4. Commit | `POST /api/v1/campaigns/{id}/sessions/{sid}/commit` | Submits the reviewed diff payload. Backend validates: zero UNCERTAIN entities, caller is GM or editor. Returns `422` with specific error codes on violation. |
 
@@ -853,13 +854,20 @@ Supported actions per card: `accept` (no change to extracted data), `edit` (user
   "data": {
     "sessionId": "...",
     "status": "failed",
-    "failureReason": "EXTRACTION_FAILED | BUDGET_EXCEEDED | INTERNAL_ERROR",
-    "message": "Human-readable description for display"
+    "attemptCount": 1,
+    "failureReason": "EXTRACTION_FAILED",
+    "failureStage": "EXTRACTION",
+    "retryable": true,
+    "message": null
   }
 }
 ```
 
-Failed sessions are not retried automatically. The user must submit a new session (or re-submit the same summary). The original `narrative_blocks` record is preserved for reference.
+Failure details use stable safe codes and stages (`EXTRACTION`, `ENTITY_RESOLUTION`, `CONFLICT_DETECTION`, `DIFF_GENERATION`, `RECOVERY`, or `DISPATCH`); exception text, prompts, narratives, and stack traces are not returned. Known permanent failures are non-retryable. Unknown and transient failures remain manually retryable until the attempt count reaches three.
+
+A failed session can be retried only by a GM. Retry is manual and restarts from the retained narrative; no stage resume or automatic retry is performed. Each accepted claim increments `attemptCount` once and installs a new attempt UUID for conditional writes. Concurrent claims, active-session conflicts, stale workers, timeout/retry races, and old-attempt writes are fenced by PostgreSQL/CAS behavior; provider calls are not cancelled.
+
+A failed session can be physically deleted only by a GM after current-attempt fencing and fail-closed checks for proposals, world-state rows/versions, embeddings, and query-history citations. A protected reference or inconclusive check returns `409 SESSION_DELETE_BLOCKED` and preserves the reference and session. When no protected reference exists, deletion removes the session and its narrative input only. Deleted rows are absent from lists, detail/status/diff, exports, and entity appearances. A repeated or deleted lookup returns `404 SESSION_NOT_FOUND`.
 
 ### 7.7 Authentication & User Management Endpoints
 
