@@ -5,7 +5,7 @@
 # Single-stage packaging: CI builds and tests the JAR, then this image packages that JAR.
 # The JAR is built by Maven in CI (mvn package -DskipTests) before Docker build.
 
-FROM eclipse-temurin:25-jre-jammy@sha256:d36843a6f1af5d0aca01ef3d926e2220444eb19fe38e1b23cef3d663ef29b306
+FROM eclipse-temurin:25-jre-jammy@sha256:61902da0fe68cdaaf5f17c467b2caefad3fe5c82c8de7bc5a994b6d3cb32c9d0
 
 WORKDIR /app
 
