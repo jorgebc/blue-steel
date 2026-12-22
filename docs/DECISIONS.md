@@ -2407,4 +2407,34 @@ The private network and sibling database container remove the prior Neon/Render 
 
 ---
 
+### D-118 — Public backend exposure and auth hardening
+
+**Date:** 2026-12-22
+**Status:** Active
+
+**Decision:**
+Public production traffic is protected with application-level auth and request safeguards in addition to infrastructure routing. Client IP is resolved by a `ClientIpResolver` with `auth.client-ip.trusted-proxy-hops=0` as the default, which ignores `X-Forwarded-For`; nonzero hop counts use the Nth entry from the right and fall back to the remote address for invalid IP data. The IP limiter is disabled by default (`auth.rate-limit.ip.enabled=false`) because behind Tailscale Funnel/Render many requests may share a proxy address. The real trusted hop count must be measured after deployment before enabling it.
+
+Login throttling has three independent controls: a 10-failed-attempts-per-15-minute per-normalized-email limiter, a 120-attempt-per-minute instance-wide login ceiling, and an optional secondary IP limiter. Email keys are normalized with `trim().toLowerCase(Locale.ROOT)`. An account attempt is reserved atomically before credential verification, so concurrent in-flight logins count against the account threshold; only failed logins remain counted after completion, while successful login resets the account's failed-attempt history. Requests rejected by the global ceiling do not create account keys. The account limiter is checked before password verification, and unknown users receive the same status/body as wrong-password users after a startup-built dummy BCrypt comparison using the shared `PasswordEncoder`. A fake-key flood is bounded by evicting only idle keys whose failure window has expired, and account key capacity must exceed the maximum number of login requests permitted globally during the account window.
+
+Refresh protection uses a separate instance-wide sliding ceiling of 600 attempts per minute; refresh is cheap and should not let an attacker log everyone out through a low global limit. An optional IP limiter may protect refresh as well.
+
+The public health endpoint caches database status for 5 seconds and refreshes it single-flight while concurrent callers receive the last value. The database query has a 2-second timeout.
+
+The application rejects request bodies above 1 MiB (1,048,576 bytes). Content-Length is prechecked and chunked/unknown-length bodies are counted through a request-stream wrapper. Refresh/logout require exact allowlisted Origin headers when present; absent Origin is allowed for non-browser clients and literal `Origin: null` is denied. Production startup validates JWT_SECRET at 32 UTF-8 bytes and ADMIN_PASSWORD at 12 characters.
+
+**Reason:**
+The Funnel URL is public and direct callers bypass Vercel. Forwarding headers are therefore not reliable identity data, and reverse-proxy IP-derived limits can be shared or spoofed. Account and instance-wide ceilings provide protection without pretending IP identity is trustworthy. The instance-wide login ceiling itself can be exhausted by an attacker, temporarily preventing all users from logging in; the limit is an accepted availability trade-off that caps work on the single backend instance. Failed-login account limiting is deliberately retained even though it enables a soft known-email lock trade-off; no hard account lock or permanent disable is used.
+
+**Alternatives considered:**
+- Leftmost `X-Forwarded-For` trust — rejected; directly spoofable behind direct Funnel access.
+- IP-only auth limiting — rejected; shared proxy addresses and key-flood evictions defeat it as a per-user control.
+- Hard account lockout — rejected; it enables durable denial of service for known emails.
+- Constant dummy hash compiled into source — rejected; the startup hash must use the same configured PasswordEncoder strength and bean.
+- Request-level database checks on every health request — rejected; it can exhaust the small Hikari pool.
+
+**Cross-refs:** D-043 (JWT auth), D-059 (refresh rotation), D-114 (NAS PROD), D-117 (Hikari sizing).
+
+---
+
 *Entries are added as decisions are made. See PRD.md and ARCHITECTURE.md for context.*

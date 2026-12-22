@@ -42,9 +42,22 @@ These variables are used by both NAS PROD and Render DEV. “Required” means t
 | `QUERY_HISTORY_MAX_PER_CAMPAIGN` | Maximum retained query history rows per campaign | No | No | `500` |
 | `CAMPAIGN_EXPORT_MAX_ENTITIES` | Maximum entities allowed in a campaign export | No | No | `2000` |
 | `CAMPAIGN_EXPORT_FETCH_SIZE` | JDBC fetch size for campaign exports | No | No | `200` |
-| `AUTH_RATE_LIMIT_MAX_REQUESTS` | Authentication requests allowed per rate-limit window | No | No | `10` |
-| `AUTH_RATE_LIMIT_WINDOW_SECONDS` | Authentication rate-limit window | No | No | `60` |
-| `AUTH_RATE_LIMIT_MAX_TRACKED_KEYS` | Maximum tracked authentication rate-limit keys | No | No | `1000` |
+| `AUTH_CLIENT_IP_TRUSTED_PROXY_HOPS` | Right-count of trusted proxy hops used for `X-Forwarded-For`; `0` ignores the header | No | No | `0` |
+| `AUTH_RATE_LIMIT_ACCOUNT_MAX_REQUESTS` | Failed login attempts allowed per normalized email account window | No | No | `10` |
+| `AUTH_RATE_LIMIT_ACCOUNT_WINDOW_SECONDS` | Per-account failed-login sliding window | No | No | `900` |
+| `AUTH_RATE_LIMIT_ACCOUNT_MAX_TRACKED_KEYS` | Maximum bounded normalized-email limiter keys; must exceed the global login capacity for one account window | No | No | `10000` |
+| `AUTH_RATE_LIMIT_IP_ENABLED` | Enable the secondary IP limiter; enable only after measuring the real trusted proxy hop count | No | No | `false` |
+| `AUTH_RATE_LIMIT_IP_MAX_REQUESTS` | IP login/refresh attempts allowed per IP window | No | No | `10` |
+| `AUTH_RATE_LIMIT_IP_WINDOW_SECONDS` | Secondary IP limiter window | No | No | `60` |
+| `AUTH_RATE_LIMIT_IP_MAX_TRACKED_KEYS` | Maximum bounded IP limiter keys | No | No | `1000` |
+| `AUTH_RATE_LIMIT_GLOBAL_LOGIN_MAX_REQUESTS` | Instance-wide login attempts allowed per minute | No | No | `120` |
+| `AUTH_RATE_LIMIT_GLOBAL_LOGIN_WINDOW_SECONDS` | Instance-wide login limiter window | No | No | `60` |
+| `AUTH_RATE_LIMIT_GLOBAL_REFRESH_MAX_REQUESTS` | Instance-wide refresh attempts allowed per minute | No | No | `600` |
+| `AUTH_RATE_LIMIT_GLOBAL_REFRESH_WINDOW_SECONDS` | Instance-wide refresh limiter window | No | No | `60` |
+| `AUTH_COOKIE_ORIGIN_CHECK_ENABLED` | Require exact allowlisted `Origin` for refresh/logout when an Origin header is present | No | No | `true` |
+| `WEB_REQUEST_BODY_MAX_BYTES` | Maximum JSON/request body size; chunked and unknown-length bodies are counted while read | No | No | `1048576` |
+| `HEALTH_DB_CACHE_SECONDS` | Cached database health result lifetime; refresh is single-flight | No | No | `5` |
+| `HEALTH_DB_CHECK_TIMEOUT_SECONDS` | Database health `SELECT 1` statement timeout | No | No | `2` |
 
 **PROD must keep `EMBEDDING_DIMENSION` at `1536`.** This must match Gemini's configured 1536-dimensional output and the existing pgvector column.
 

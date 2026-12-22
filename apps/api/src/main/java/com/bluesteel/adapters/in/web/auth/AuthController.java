@@ -7,11 +7,13 @@ import com.bluesteel.application.model.auth.RefreshResult;
 import com.bluesteel.application.port.in.auth.LoginUseCase;
 import com.bluesteel.application.port.in.auth.LogoutUseCase;
 import com.bluesteel.application.port.in.auth.RefreshTokenUseCase;
+import com.bluesteel.domain.exception.InvalidCredentialsException;
 import com.bluesteel.domain.exception.RefreshTokenException;
 import jakarta.servlet.http.Cookie;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 import jakarta.validation.Valid;
+import java.util.Locale;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
@@ -30,17 +32,20 @@ public class AuthController {
   private final RefreshTokenUseCase refreshTokenUseCase;
   private final LogoutUseCase logoutUseCase;
   private final AuthRateLimiter rateLimiter;
+  private final ClientIpResolver clientIpResolver;
   private final String cookiePath;
 
   public AuthController(
       LoginUseCase loginUseCase,
       RefreshTokenUseCase refreshTokenUseCase,
       LogoutUseCase logoutUseCase,
-      AuthRateLimiter rateLimiter) {
+      AuthRateLimiter rateLimiter,
+      ClientIpResolver clientIpResolver) {
     this.loginUseCase = loginUseCase;
     this.refreshTokenUseCase = refreshTokenUseCase;
     this.logoutUseCase = logoutUseCase;
     this.rateLimiter = rateLimiter;
+    this.clientIpResolver = clientIpResolver;
     this.cookiePath = AuthController.class.getAnnotation(RequestMapping.class).value()[0];
   }
 
@@ -49,8 +54,19 @@ public class AuthController {
       @Valid @RequestBody LoginRequest request,
       HttpServletRequest httpRequest,
       HttpServletResponse response) {
-    rateLimiter.check(clientIp(httpRequest));
-    LoginResult result = loginUseCase.login(new LoginCommand(request.email(), request.password()));
+    String normalizedEmail = normalizeEmail(request.email());
+    rateLimiter.checkLogin(normalizedEmail, clientIp(httpRequest));
+    LoginResult result;
+    try {
+      result = loginUseCase.login(new LoginCommand(normalizedEmail, request.password()));
+    } catch (InvalidCredentialsException ex) {
+      rateLimiter.recordLoginFailure(normalizedEmail);
+      throw ex;
+    } catch (RuntimeException | Error ex) {
+      rateLimiter.releaseLoginAttempt(normalizedEmail);
+      throw ex;
+    }
+    rateLimiter.resetLoginFailures(normalizedEmail);
     setRefreshTokenCookie(response, result.rawRefreshToken(), THIRTY_DAYS_SECONDS);
     return ResponseEntity.ok(
         ApiResponse.success(new LoginResponse(result.accessToken(), result.forcePasswordChange())));
@@ -59,7 +75,7 @@ public class AuthController {
   @PostMapping("/refresh")
   public ResponseEntity<ApiResponse<RefreshResponse>> refresh(
       HttpServletRequest request, HttpServletResponse response) {
-    rateLimiter.check(clientIp(request));
+    rateLimiter.checkRefresh(clientIp(request));
     String rawToken = extractRefreshTokenCookie(request);
     if (rawToken == null) {
       throw new RefreshTokenException("REFRESH_TOKEN_MISSING", "Refresh token cookie required");
@@ -86,11 +102,11 @@ public class AuthController {
    * absent.
    */
   private String clientIp(HttpServletRequest request) {
-    String forwarded = request.getHeader("X-Forwarded-For");
-    if (forwarded != null && !forwarded.isBlank()) {
-      return forwarded.split(",", 2)[0].trim();
-    }
-    return request.getRemoteAddr();
+    return clientIpResolver.resolve(request);
+  }
+
+  private String normalizeEmail(String email) {
+    return email == null ? "" : email.trim().toLowerCase(Locale.ROOT);
   }
 
   private String extractRefreshTokenCookie(HttpServletRequest request) {

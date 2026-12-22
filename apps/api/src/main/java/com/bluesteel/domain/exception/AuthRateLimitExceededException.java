@@ -6,7 +6,18 @@ package com.bluesteel.domain.exception;
  * credential-stuffing.
  */
 public class AuthRateLimitExceededException extends RuntimeException {
+  private final long retryAfterSeconds;
+
   public AuthRateLimitExceededException() {
+    this(60);
+  }
+
+  public AuthRateLimitExceededException(long retryAfterSeconds) {
     super("Too many attempts. Please wait a moment and try again.");
+    this.retryAfterSeconds = retryAfterSeconds;
+  }
+
+  public long retryAfterSeconds() {
+    return retryAfterSeconds;
   }
 }
