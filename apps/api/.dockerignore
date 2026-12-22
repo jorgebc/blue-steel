@@ -1,0 +1,6 @@
+*
+!Dockerfile
+!target/
+!target/blue-steel-api-*.jar
+!docker/
+!docker/healthcheck.sh
