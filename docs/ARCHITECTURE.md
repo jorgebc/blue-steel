@@ -1068,6 +1068,17 @@ Spring Security handles authentication. JWT tokens are issued on login and valid
 
 Refresh token validation requires a DB lookup against the `refresh_tokens` table (§5.1).
 
+### Public exposure model
+
+Production traffic reaches the backend as `browser -> Vercel rewrite -> Tailscale Funnel -> backend container`. The Funnel URL is public and callers may bypass Vercel, so the application remains safe when the proxy path is absent or when forwarding headers are untrusted.
+
+- Client IP is a soft signal only. Direct Funnel access and shared proxy/NAT addresses are not reliable caller identity.
+- `auth.client-ip.trusted-proxy-hops` defaults to `0` and ignores `X-Forwarded-For`; the real hop count must be measured after deployment before increasing it.
+- IP limiters are disabled by default because a short-hop or mismeasured deployment can make every request share one proxy address. Account and instance-wide limits remain the primary protection.
+- All auth limiters are in-memory and reset on restart. A single backend instance is assumed; the limiters are availability controls, not distributed security guarantees.
+- Cookie-based refresh/logout traffic is protected additionally by SameSite=Strict cookies and an optional exact-Origin allowlist.
+- Public health checks use a short database timeout and a cached/single-flight result to prevent request floods from exhausting the small Hikari pool.
+
 ### 8.2 Role Model
 
 Two dimensions: platform-level and campaign-level.
