@@ -1076,6 +1076,7 @@ Production traffic reaches the backend as `browser -> Vercel rewrite -> Tailscal
 - `auth.client-ip.trusted-proxy-hops` defaults to `0` and ignores `X-Forwarded-For`; the real hop count must be measured after deployment before increasing it.
 - IP limiters are disabled by default because a short-hop or mismeasured deployment can make every request share one proxy address. Account and instance-wide limits remain the primary protection.
 - All auth limiters are in-memory and reset on restart. A single backend instance is assumed; the limiters are availability controls, not distributed security guarantees.
+- The global login ceiling can itself be exhausted by an attacker, temporarily blocking login for all users; it is an accepted availability trade-off to cap backend work.
 - Cookie-based refresh/logout traffic is protected additionally by SameSite=Strict cookies and an optional exact-Origin allowlist.
 - Public health checks use a short database timeout and a cached/single-flight result to prevent request floods from exhausting the small Hikari pool.
 

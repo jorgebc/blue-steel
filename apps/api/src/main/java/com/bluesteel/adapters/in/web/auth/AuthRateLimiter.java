@@ -35,7 +35,7 @@ public class AuthRateLimiter {
   private final int ipMaxTrackedKeys;
   private final Clock clock;
 
-  private final Map<String, Deque<Instant>> accountFailures = new LinkedHashMap<>();
+  private final Map<String, AccountAttempts> accountAttempts = new LinkedHashMap<>();
   private final Deque<Instant> globalLoginHits = new ArrayDeque<>();
   private final Deque<Instant> globalRefreshHits = new ArrayDeque<>();
   private final Map<String, Deque<Instant>> ipHits = new LinkedHashMap<>();
@@ -94,8 +94,12 @@ public class AuthRateLimiter {
     this.ipMaxTrackedKeys = ipMaxTrackedKeys;
     this.clock = clock;
 
-    long accountWindowMinutes = Math.max(1, (accountWindow.toSeconds() + 59) / 60);
-    long minimumAccountKeys = (long) globalLoginMaxRequests * accountWindowMinutes;
+    long minimumAccountKeys =
+        (long)
+            Math.ceil(
+                (double) globalLoginMaxRequests
+                    * accountWindow.toSeconds()
+                    / globalLoginWindow.toSeconds());
     if (accountMaxTrackedKeys <= minimumAccountKeys) {
       throw new IllegalArgumentException(
           "auth.rate-limit.account.max-tracked-keys must exceed global login ceiling times account window minutes");
@@ -124,33 +128,52 @@ public class AuthRateLimiter {
     Instant now = clock.instant();
     String accountKey = normalizeEmail(submittedEmail);
 
-    checkAccount(accountKey, now);
     checkGlobal(globalLoginHits, globalLoginMaxRequests, globalLoginWindow, now);
     if (ipEnabled) {
       checkIp(clientIp, now);
     }
+    reserveAccountAttempt(accountKey, now);
   }
 
   /** Records one failed login attempt for the normalized submitted email. */
   public void recordLoginFailure(String submittedEmail) {
     String accountKey = normalizeEmail(submittedEmail);
     Instant now = clock.instant();
-    synchronized (accountFailures) {
-      Deque<Instant> timestamps = accountFailures.remove(accountKey);
-      if (timestamps == null) {
-        timestamps = new ArrayDeque<>();
-      }
-      prune(timestamps, now.minus(accountWindow));
-      timestamps.addLast(now);
-      evictOldestIfNeeded(accountFailures, accountMaxTrackedKeys, accountKey);
-      accountFailures.put(accountKey, timestamps);
+    synchronized (accountAttempts) {
+      AccountAttempts attempts = requireReservedAttempt(accountKey);
+      attempts.inFlight--;
+      prune(attempts.failures, now.minus(accountWindow));
+      attempts.failures.addLast(now);
+      makeMostRecent(accountKey, attempts);
     }
   }
 
-  /** Resets failed-login state after a successful login. */
+  /** Releases a successful login reservation and resets its failed-login history. */
   public void resetLoginFailures(String submittedEmail) {
-    synchronized (accountFailures) {
-      accountFailures.remove(normalizeEmail(submittedEmail));
+    String accountKey = normalizeEmail(submittedEmail);
+    synchronized (accountAttempts) {
+      AccountAttempts attempts = requireReservedAttempt(accountKey);
+      attempts.inFlight--;
+      attempts.failures.clear();
+      if (attempts.inFlight == 0) {
+        accountAttempts.remove(accountKey);
+      } else {
+        makeMostRecent(accountKey, attempts);
+      }
+    }
+  }
+
+  /** Releases a reservation when credential verification fails for an unexpected reason. */
+  public void releaseLoginAttempt(String submittedEmail) {
+    String accountKey = normalizeEmail(submittedEmail);
+    synchronized (accountAttempts) {
+      AccountAttempts attempts = requireReservedAttempt(accountKey);
+      attempts.inFlight--;
+      if (attempts.inFlight == 0 && attempts.failures.isEmpty()) {
+        accountAttempts.remove(accountKey);
+      } else {
+        makeMostRecent(accountKey, attempts);
+      }
     }
   }
 
@@ -168,22 +191,54 @@ public class AuthRateLimiter {
     checkIp(clientIp, clock.instant());
   }
 
-  private void checkAccount(String accountKey, Instant now) {
-    Deque<Instant> timestamps;
-    synchronized (accountFailures) {
-      timestamps = accountFailures.get(accountKey);
-      if (timestamps == null) {
-        return;
+  private void reserveAccountAttempt(String accountKey, Instant now) {
+    synchronized (accountAttempts) {
+      AccountAttempts attempts = accountAttempts.get(accountKey);
+      if (attempts != null) {
+        prune(attempts.failures, now.minus(accountWindow));
+      } else {
+        attempts = new AccountAttempts();
       }
-      prune(timestamps, now.minus(accountWindow));
-      if (timestamps.size() >= accountMaxRequests) {
+      if (attempts.failures.size() + attempts.inFlight >= accountMaxRequests) {
         log.warn(
-            "Auth account rate limit tripped maxRequests={} windowSeconds={} ",
+            "Auth account rate limit tripped maxRequests={} windowSeconds={}",
             accountMaxRequests,
             accountWindow.toSeconds());
         throw new AuthRateLimitExceededException(accountWindow.toSeconds());
       }
+      attempts.inFlight++;
+      if (!accountAttempts.containsKey(accountKey)
+          && accountAttempts.size() >= accountMaxTrackedKeys) {
+        Instant cutoff = now.minus(accountWindow);
+        accountAttempts.values().forEach(value -> prune(value.failures, cutoff));
+        String evictableKey = null;
+        for (Map.Entry<String, AccountAttempts> entry : accountAttempts.entrySet()) {
+          if (entry.getValue().inFlight == 0 && entry.getValue().failures.isEmpty()) {
+            evictableKey = entry.getKey();
+            break;
+          }
+        }
+        if (evictableKey == null) {
+          attempts.inFlight--;
+          throw new AuthRateLimitExceededException(accountWindow.toSeconds());
+        }
+        accountAttempts.remove(evictableKey);
+      }
+      makeMostRecent(accountKey, attempts);
     }
+  }
+
+  private AccountAttempts requireReservedAttempt(String accountKey) {
+    AccountAttempts attempts = accountAttempts.get(accountKey);
+    if (attempts == null || attempts.inFlight == 0) {
+      throw new IllegalStateException("No in-flight login attempt exists for the account key");
+    }
+    return attempts;
+  }
+
+  private void makeMostRecent(String accountKey, AccountAttempts attempts) {
+    accountAttempts.remove(accountKey);
+    accountAttempts.put(accountKey, attempts);
   }
 
   private void checkGlobal(Deque<Instant> hits, int maxRequests, Duration window, Instant now) {
@@ -223,8 +278,7 @@ public class AuthRateLimiter {
     }
   }
 
-  private static void evictOldestIfNeeded(
-      Map<String, Deque<Instant>> map, int maxTrackedKeys, String newKey) {
+  private static void evictOldestIfNeeded(Map<String, ?> map, int maxTrackedKeys, String newKey) {
     if (!map.containsKey(newKey) && map.size() >= maxTrackedKeys) {
       Iterator<String> iterator = map.keySet().iterator();
       if (iterator.hasNext()) {
@@ -245,13 +299,24 @@ public class AuthRateLimiter {
   }
 
   int trackedKeyCount() {
-    synchronized (accountFailures) {
-      if (!accountFailures.isEmpty()) {
-        return accountFailures.size();
+    synchronized (accountAttempts) {
+      if (!accountAttempts.isEmpty()) {
+        return accountAttempts.size();
       }
     }
     synchronized (ipHits) {
       return ipHits.size();
     }
+  }
+
+  int accountTrackedKeyCount() {
+    synchronized (accountAttempts) {
+      return accountAttempts.size();
+    }
+  }
+
+  private static final class AccountAttempts {
+    private final Deque<Instant> failures = new ArrayDeque<>();
+    private int inFlight;
   }
 }

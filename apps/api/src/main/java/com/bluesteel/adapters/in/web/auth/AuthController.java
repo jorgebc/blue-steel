@@ -62,6 +62,9 @@ public class AuthController {
     } catch (InvalidCredentialsException ex) {
       rateLimiter.recordLoginFailure(normalizedEmail);
       throw ex;
+    } catch (RuntimeException | Error ex) {
+      rateLimiter.releaseLoginAttempt(normalizedEmail);
+      throw ex;
     }
     rateLimiter.resetLoginFailures(normalizedEmail);
     setRefreshTokenCookie(response, result.rawRefreshToken(), THIRTY_DAYS_SECONDS);

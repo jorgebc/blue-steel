@@ -1,5 +1,6 @@
 package com.bluesteel.adapters.in.web.auth;
 
+import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatCode;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
@@ -32,6 +33,32 @@ class AuthHardeningLimiterTest {
   }
 
   @Test
+  @DisplayName("should reserve account attempts before credential verification")
+  void concurrentAttemptsAreReservedAtomically() {
+    AuthRateLimiter limiter =
+        new AuthRateLimiter(2, 900, 10000, 120, 60, 600, 60, false, 10, 60, 100, clock);
+
+    limiter.checkLogin("user@example.com", "10.0.0.1");
+    limiter.checkLogin("USER@example.com", "10.0.0.1");
+
+    assertThatThrownBy(() -> limiter.checkLogin(" user@example.com ", "10.0.0.1"))
+        .isInstanceOf(AuthRateLimitExceededException.class);
+  }
+
+  @Test
+  @DisplayName("should not create an account key when the global login limit rejects a request")
+  void globalRejectionDoesNotCreateAccountKey() {
+    AuthRateLimiter limiter =
+        new AuthRateLimiter(10, 900, 16, 1, 60, 600, 60, false, 10, 60, 100, clock);
+
+    limiter.checkLogin("first@example.com", "10.0.0.1");
+
+    assertThatThrownBy(() -> limiter.checkLogin("second@example.com", "10.0.0.1"))
+        .isInstanceOf(AuthRateLimitExceededException.class);
+    assertThat(limiter.accountTrackedKeyCount()).isEqualTo(1);
+  }
+
+  @Test
   @DisplayName("should reset failed account attempts after successful login")
   void successResetsAccountFailureCounter() {
     AuthRateLimiter limiter =
@@ -39,6 +66,7 @@ class AuthHardeningLimiterTest {
 
     limiter.checkLogin("user@example.com", "10.0.0.1");
     limiter.recordLoginFailure("user@example.com");
+    limiter.checkLogin("user@example.com", "10.0.0.1");
     limiter.resetLoginFailures("user@example.com");
 
     assertThatCode(() -> limiter.checkLogin("user@example.com", "10.0.0.1"))
