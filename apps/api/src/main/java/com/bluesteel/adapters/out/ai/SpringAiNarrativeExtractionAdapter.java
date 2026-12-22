@@ -6,7 +6,6 @@ import com.bluesteel.config.LlmCostLogger;
 import com.bluesteel.domain.exception.TokenBudgetExceededException;
 import java.time.Instant;
 import org.springframework.ai.chat.client.ChatClient;
-import org.springframework.ai.chat.client.ChatClient.CallResponseSpec;
 import org.springframework.ai.chat.client.ResponseEntity;
 import org.springframework.ai.chat.metadata.Usage;
 import org.springframework.ai.chat.model.ChatResponse;
@@ -92,10 +91,15 @@ public class SpringAiNarrativeExtractionAdapter implements NarrativeExtractionPo
             + PromptLanguage.displayName(contentLanguage)
             + ".";
     String userMessage = "<session_summary>\n" + rawSummaryText + "\n</session_summary>";
-    CallResponseSpec callSpec = chatClient.prompt().system(systemPrompt).user(userMessage).call();
-
     ResponseEntity<ChatResponse, ExtractionResult> responseEntity =
-        callSpec.responseEntity(ExtractionResult.class);
+        GeminiQuotaExceptionMapper.execute(
+            () ->
+                chatClient
+                    .prompt()
+                    .system(systemPrompt)
+                    .user(userMessage)
+                    .call()
+                    .responseEntity(ExtractionResult.class));
 
     ChatResponse chatResponse = responseEntity.getResponse();
     ExtractionResult result = responseEntity.getEntity();

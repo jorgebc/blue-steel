@@ -18,6 +18,7 @@ public final class SessionFailurePolicy {
           "PIPELINE_TIMEOUT",
           "PIPELINE_INTERRUPTED",
           "PIPELINE_DISPATCH_FAILED",
+          "GEMINI_QUOTA_EXCEEDED",
           "INVALID_INPUT",
           "CONFIGURATION_ERROR");
   private static final Set<String> SAFE_FAILURE_STAGES =

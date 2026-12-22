@@ -16,6 +16,7 @@ import com.bluesteel.domain.exception.EmailDeliveryException;
 import com.bluesteel.domain.exception.EmptyDeltaException;
 import com.bluesteel.domain.exception.EntityNotFoundException;
 import com.bluesteel.domain.exception.ExportTooLargeException;
+import com.bluesteel.domain.exception.GeminiQuotaExceededException;
 import com.bluesteel.domain.exception.GmCannotCoSignException;
 import com.bluesteel.domain.exception.InvalidCredentialsException;
 import com.bluesteel.domain.exception.InvalidPasswordException;
@@ -239,6 +240,16 @@ public class GlobalExceptionHandler {
   @ResponseStatus(HttpStatus.SERVICE_UNAVAILABLE)
   public ApiResponse<Void> handleCostCapExceeded(CostCapExceededException ex) {
     return ApiResponse.error(ApiError.of("QUERY_COST_CAP", ex.getMessage()));
+  }
+
+  /** Gemini Developer API quota was exhausted; the caller can retry after the quota resets. */
+  @ExceptionHandler(GeminiQuotaExceededException.class)
+  @ResponseStatus(HttpStatus.SERVICE_UNAVAILABLE)
+  public ApiResponse<Void> handleGeminiQuotaExceeded(GeminiQuotaExceededException ex) {
+    return ApiResponse.error(
+        ApiError.of(
+            "GEMINI_QUOTA_EXCEEDED",
+            "Gemini API quota was exhausted. Please try again later after it resets."));
   }
 
   /**

@@ -12,7 +12,6 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
 import org.springframework.ai.chat.client.ChatClient;
-import org.springframework.ai.chat.client.ChatClient.CallResponseSpec;
 import org.springframework.ai.chat.client.ResponseEntity;
 import org.springframework.ai.chat.metadata.Usage;
 import org.springframework.ai.chat.model.ChatResponse;
@@ -97,10 +96,15 @@ public class SpringAiEntityResolutionAdapter implements EntityResolutionPort {
 
     Instant start = Instant.now();
 
-    CallResponseSpec callSpec = chatClient.prompt().system(SYSTEM_PROMPT).user(userPrompt).call();
-
     ResponseEntity<ChatResponse, EntityResolutionDecision> responseEntity =
-        callSpec.responseEntity(EntityResolutionDecision.class);
+        GeminiQuotaExceptionMapper.execute(
+            () ->
+                chatClient
+                    .prompt()
+                    .system(SYSTEM_PROMPT)
+                    .user(userPrompt)
+                    .call()
+                    .responseEntity(EntityResolutionDecision.class));
 
     ChatResponse chatResponse = responseEntity.getResponse();
     EntityResolutionDecision decision = responseEntity.getEntity();

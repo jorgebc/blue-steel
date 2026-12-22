@@ -49,7 +49,8 @@ public class SpringAiQueryAnsweringAdapter implements QueryAnsweringPort {
 
     Instant start = Instant.now();
     ChatResponse chatResponse =
-        chatClient.prompt().system(systemPrompt).user(question).call().chatResponse();
+        GeminiQuotaExceptionMapper.execute(
+            () -> chatClient.prompt().system(systemPrompt).user(question).call().chatResponse());
 
     String content = extractContent(chatResponse);
     QueryResponse response = responseParser.parse(content);

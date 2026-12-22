@@ -28,7 +28,7 @@ public class SpringAiEmbeddingAdapter implements EmbeddingPort {
   @Override
   public float[] embed(String content) {
     try {
-      return embeddingModel.embed(content);
+      return GeminiQuotaExceptionMapper.execute(() -> embeddingModel.embed(content));
     } catch (Exception e) {
       log.error("Embedding generation failed for content length={}", content.length(), e);
       throw e;

@@ -12,6 +12,7 @@ class SessionFailurePolicyTest {
   @DisplayName("should allow retry for transient, unknown, and missing failure codes below the cap")
   void isRetryable_unknownOrMissingFailureCodeBelowCap_returnsTrue() {
     assertThat(SessionFailurePolicy.isRetryable("PIPELINE_TIMEOUT", 1)).isTrue();
+    assertThat(SessionFailurePolicy.isRetryable("GEMINI_QUOTA_EXCEEDED", 1)).isTrue();
     assertThat(SessionFailurePolicy.isRetryable("UNMAPPED_FAILURE", 1)).isTrue();
     assertThat(SessionFailurePolicy.isRetryable(null, 1)).isTrue();
   }
@@ -29,6 +30,8 @@ class SessionFailurePolicyTest {
   void safeFailureCode_unknownCode_returnsGenericCode() {
     assertThat(SessionFailurePolicy.safeFailureCode("EXTRACTION_FAILED"))
         .isEqualTo("EXTRACTION_FAILED");
+    assertThat(SessionFailurePolicy.safeFailureCode("GEMINI_QUOTA_EXCEEDED"))
+        .isEqualTo("GEMINI_QUOTA_EXCEEDED");
     assertThat(SessionFailurePolicy.safeFailureCode("provider exception with private text"))
         .isEqualTo("UNKNOWN_FAILURE");
   }

@@ -26,6 +26,7 @@ import com.bluesteel.application.port.out.query.QueryLogRepository;
 import com.bluesteel.domain.campaign.Campaign;
 import com.bluesteel.domain.campaign.CampaignRole;
 import com.bluesteel.domain.exception.CostCapExceededException;
+import com.bluesteel.domain.exception.GeminiQuotaExceededException;
 import com.bluesteel.domain.exception.QueryTimeoutException;
 import com.bluesteel.domain.exception.UnauthorizedException;
 import java.time.Instant;
@@ -169,6 +170,23 @@ class QueryServiceTest {
 
     verify(embeddingPort, never()).embed(QUESTION);
     verify(queryAnsweringPort, never()).answer(QUESTION, CONTEXT, "en");
+    verify(queryLogRepository, never()).save(any(QueryLogEntry.class));
+  }
+
+  @Test
+  @DisplayName("should propagate Gemini quota exhaustion and avoid persisting a query answer")
+  void answer_geminiQuotaExceeded_propagatesWithoutPersisting() {
+    GeminiQuotaExceededException quotaException =
+        new GeminiQuotaExceededException(new RuntimeException("synthetic quota"));
+    when(membershipPort.resolveRole(CAMPAIGN_ID, CALLER_ID))
+        .thenReturn(Optional.of(CampaignRole.PLAYER));
+    when(campaignRepository.findById(CAMPAIGN_ID)).thenReturn(Optional.of(CAMPAIGN_EN));
+    when(embeddingPort.embed(QUESTION)).thenReturn(EMBEDDING);
+    when(retrievalPort.retrieveRelevantContext(CAMPAIGN_ID, EMBEDDING, TOP_N)).thenReturn(CONTEXT);
+    when(queryAnsweringPort.answer(QUESTION, CONTEXT, "en")).thenThrow(quotaException);
+
+    assertThatThrownBy(() -> sut.answer(CAMPAIGN_ID, CALLER_ID, QUESTION)).isSameAs(quotaException);
+
     verify(queryLogRepository, never()).save(any(QueryLogEntry.class));
   }
 

@@ -69,7 +69,7 @@ npm test              # Vitest (CI mode)
 |---|---|
 | `DATABASE_URL` | Neon PostgreSQL connection string |
 | `GEMINI_API_KEY` | Google AI Studio key — Gemini chat + embeddings, `llm-real` profile only (D-093) |
-| `GEMINI_CHAT_MODEL` | Gemini chat model — `llm-real` (default `gemini-2.5-flash`) |
+| `GEMINI_CHAT_MODEL` | Gemini chat model — `llm-real` (default `gemini-3.5-flash-lite`) |
 | `GEMINI_EMBEDDING_MODEL` | Gemini embedding model — `llm-real` (default `gemini-embedding-001`, outputDimensionality=1536) |
 | `OLLAMA_BASE_URL` | Ollama server — `llm-ollama` profile (default `http://localhost:11434`; no key needed) (D-088) |
 | `OLLAMA_CHAT_MODEL` | Local chat model — `llm-ollama` (default `qwen2.5:7b`) |
@@ -81,6 +81,13 @@ npm test              # Vitest (CI mode)
 | `SONAR_TOKEN` | Local SonarQube user token (Podman container `sonarqube-local`). Required by `.ai/pipeline` BE engineer Sonar gate. Never commit (D-050). |
 
 Secrets are **never committed**. `.env` and `.env.local` are always gitignored (D-050).
+
+**Gemini free-tier safety:** Use only synthetic or otherwise non-sensitive campaign content with
+the unpaid Gemini Developer API; Google may use free-tier prompts and responses to improve its
+products and may have them reviewed by humans. Keep the Google Cloud project used for the API key
+without an active billing account, do not enable billing, and do not expose Gemini-backed access to
+external users. Keep `GEMINI_CHAT_MODEL` unset or override it only with a model explicitly listed
+on the Free tier. The application has no paid fallback.
 
 ---
 
