@@ -1201,14 +1201,15 @@ All decisions in this section are captured in DECISIONS.md as D-044 through D-05
 
 ### 11.1 Environment Model
 
-Two environments only: **local** and **prod** (D-044).
+The deployed environments are **PROD** and **DEV**; local development remains available. There is no staging environment.
 
 | Environment | Purpose | Infrastructure |
 |---|---|---|
 | `local` | Development and manual testing | Docker Compose on developer machine |
-| `prod` | Live deployment | Render + Vercel + Neon |
+| `prod` | Live deployment | QNAP NAS + sibling PostgreSQL container + Vercel |
+| `render-dev` | Free-tier development deployment | Render + Neon + Vercel preview |
 
-No staging environment. The project scope and team size do not justify consuming free-tier quota on a third environment. Local development is the pre-production validation layer.
+The `render-dev` profile is layered after `prod` (`SPRING_PROFILES_ACTIVE=prod,render-dev`) and overrides only the Render port and Hikari settings. It retains the real Gemini and Brevo integrations.
 
 ---
 
@@ -1216,13 +1217,15 @@ No staging environment. The project scope and team size do not justify consuming
 
 | Component | Platform | Tier | Notes |
 |---|---|---|---|
-| **Frontend** | Vercel | Free (Hobby) | Auto-deploy on push to `main`; branch preview URLs per PR |
-| **Backend** | Render | Free (web service) | amd64 Docker container; sleeps after 15 min idle (~1 min cold start); deploy via webhook (D-091) |
-| **Database** | Neon | Free (always) | Serverless PostgreSQL + pgvector; never pauses; DB branching available for migration testing |
+| **Frontend** | Vercel | Free (Hobby) | PROD frontend; preview deployments are available for DEV |
+| **PROD backend** | QNAP NAS | Container, 1,536 MB | API binds to port 8080 |
+| **PROD database** | QNAP NAS | PostgreSQL 16 + pgvector | Sibling container on a private Docker network; URL uses the `postgres` service name; TLS is intentionally omitted on this private network |
+| **DEV backend** | Render | Free (web service) | Render free-tier service; uses the `prod,render-dev` profiles |
+| **DEV database** | Neon | Free | PostgreSQL + pgvector for DEV only |
 
-**Render free tier note:** Render web services on the free plan sleep after 15 minutes of inactivity and wake on the next incoming request (roughly 1-minute delay). This is an accepted trade-off for zero cost given the weekly-session usage pattern of the app (D-091). Images are built for `linux/amd64` — the native architecture of Render's infrastructure.
+**Render DEV free-tier note:** Render web services on the free plan sleep after 15 minutes of inactivity and wake on the next incoming request (roughly 1-minute delay). This is a DEV-only trade-off (D-115).
 
-**Docker image registry:** Images are pushed to **GitHub Container Registry (ghcr.io)**, which is free for public repositories. The GHCR package must be set to **Public** so Render can pull the image without credentials. CI pushes a new image on every merge to `main`, then calls the Render deploy hook to trigger a redeploy.
+**Docker image registry:** The existing workflow documents GitHub Container Registry (ghcr.io) and a Render deploy hook. Workflow changes are out of scope; the current automated deployment path must not be treated as the QNAP PROD deployment mechanism without a separate operational decision.
 
 ---
 
@@ -1244,10 +1247,14 @@ The Spring Boot backend and Vite dev server run natively — not in Docker. This
 |---|---|
 | `local` (default) | All LLM ports use in-memory mock implementations. Zero API cost. Canned responses for extraction, resolution, and query pipelines. |
 | `llm-real` | LLM ports use real Google Gemini API calls (chat + embeddings). Activate when testing the extraction or query pipelines end-to-end. |
+| `prod` | NAS PROD profile group; activates `llm-real` and `email-real` |
+| `render-dev` | Overrides the PROD port and Hikari settings for Render/Neon DEV; activate after `prod` |
 
 Activation: `--spring.profiles.active=local,llm-real`
 
 Mock implementations live in `adapters.out.ai` alongside their real counterparts. They implement the same ports — no domain changes required to switch (D-049).
+
+Render DEV must set `SPRING_PROFILES_ACTIVE=prod,render-dev`. The full variable inventory and defaults are in [PRODUCTION_ENV.md](PRODUCTION_ENV.md).
 
 ---
 
@@ -1267,7 +1274,7 @@ Triggered on push/PR when `apps/api/**` changes.
 5. Build JAR
 6. Build Docker image (linux/amd64 via docker buildx)
 7. Push image to ghcr.io
-8. Deploy: POST to Render deploy hook → Render pulls new image and restarts
+8. Deploy DEV: POST to Render deploy hook → Render pulls new image and restarts
 ```
 
 Steps 6–8 run only on push to `main`, not on PRs.
@@ -1289,31 +1296,16 @@ Deployment to Vercel is handled natively by Vercel's GitHub integration — a pu
 
 ### 11.5 Secret Management
 
-Production secrets are stored in the **Render dashboard** (Service → Environment → Environment Variables) — never committed to the repository (D-092).
+The runtime environment variable inventory, defaults, and required/optional status are maintained in [PRODUCTION_ENV.md](PRODUCTION_ENV.md). Do not commit secret values. Configure PROD variables in the NAS container runtime and DEV variables in the Render service environment; the precise PROD secret-storage mechanism is an operations concern.
 
-Runtime secrets injected into the backend container:
-
-| Secret | Consumer |
-|---|---|
-| `SPRING_PROFILES_ACTIVE` | Spring Boot — must be set to `prod` |
-| `DATABASE_URL` | Spring Boot — Neon JDBC URL (`jdbc:postgresql://...?sslmode=require`) |
-| `DB_USERNAME` | Spring Boot — Neon database user |
-| `DB_PASSWORD` | Spring Boot — Neon database password |
-| `GEMINI_API_KEY` | Spring AI Google GenAI adapter — Gemini chat + embeddings (D-093) |
-| `JWT_SECRET` | Spring Security — HS256 symmetric secret (min 32 bytes) |
-| `BREVO_API_KEY` | Email adapter (Brevo HTTP API) — transactional email; sender address = `ADMIN_EMAIL` (must be verified in Brevo dashboard) |
-| `ADMIN_EMAIL` | `AdminBootstrapService` — singleton admin email seeded on first startup (D-073) |
-| `ADMIN_PASSWORD` | `AdminBootstrapService` — initial plaintext password; BCrypt-hashed before storage; change after first login |
-| `CORS_ALLOWED_ORIGIN` | CORS — frontend origin allowed by the backend (Vercel URL) |
-
-GitHub Actions repository secrets (CI-only, not available at runtime):
+GitHub Actions repository secrets (CI-only, not available at runtime; existing deployment workflows are unchanged):
 
 | Secret | Purpose |
 |---|---|
 | `RENDER_DEPLOY_HOOK_URL` | Webhook URL to trigger a Render redeploy after a new image is pushed |
 | `RENDER_SERVICE_URL` | Public Render service URL — used by the smoke test to poll `/api/v1/health` |
 
-Rotating a runtime secret requires updating the value in the Render dashboard; Render restarts the service automatically.
+For DEV, rotating a runtime secret requires updating the value in the Render dashboard; Render restarts the service automatically. PROD secrets must be configured and rotated through the NAS container runtime.
 
 Vercel secrets (frontend environment variables) are managed through the Vercel dashboard and are not stored in the repository.
 
@@ -1331,8 +1323,8 @@ Developer pushes to main
         │   compile → test → mutation test → build JAR
         │   → build amd64 Docker image
         │   → push to ghcr.io
-        │   → POST Render deploy hook
-        │   → Render pulls new image + restarts container
+        │   → POST Render DEV deploy hook
+        │   → Render DEV pulls new image + restarts container
         │   → Liquibase migrations run on startup (auto)
         │
         └── apps/web/** changed?
@@ -1341,7 +1333,7 @@ Developer pushes to main
             Vercel detects push
             → vite build
             → deploy to Vercel CDN
-            → production URL live
+            → Vercel production URL live
 ```
 
 Liquibase migrations run automatically at Spring Boot startup. The migration changelog lives in `apps/api/src/main/resources/db/changelog/`. This means a backend deploy that includes schema changes applies them on startup — no separate migration step required.
@@ -1350,4 +1342,4 @@ Liquibase migrations run automatically at Spring Boot startup. The migration cha
 
 ### 11.7 Open Infrastructure Questions
 
-All four original open questions from the §11 placeholder have been resolved. No open questions remain in this section.
+The QNAP PROD image deployment/restart path and its secret-storage/rotation procedure are not defined here. Workflow changes are out of scope for the profile-layout change and remain operational questions.
