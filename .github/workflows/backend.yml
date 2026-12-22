@@ -3,6 +3,10 @@ name: Backend CI/CD
 # Triggered only when backend files change (D-048)
 on:
   push:
+    branches:
+      - main
+    tags:
+      - 'v*.*.*'
     paths:
       - 'apps/api/**'
   pull_request:
@@ -15,6 +19,9 @@ jobs:
   dependency-review:
     name: Dependency Review
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: read
     if: github.event_name == 'pull_request'
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # actions/checkout v7.0.1 — https://github.com/actions/checkout/releases/tag/v7.0.1
@@ -28,6 +35,8 @@ jobs:
   test:
     name: Test
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
 
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # actions/checkout v7.0.1 — https://github.com/actions/checkout/releases/tag/v7.0.1
@@ -72,16 +81,18 @@ jobs:
         working-directory: apps/api
         run: mvn test-compile pitest:mutationCoverage
 
-  # ── Build + Deploy ───────────────────────────────────────────────────────────
-  # Runs only on push to main (not on pull_request)
+  # ── Build, Scan, Publish + Deploy ───────────────────────────────────────────
+  # Publishes main and v*.*.* tag pushes; Render deploy remains main-only.
   build-and-deploy:
     name: Build and Deploy
     needs: test
-    if: github.ref == 'refs/heads/main' && github.event_name == 'push'
+    if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))
     runs-on: ubuntu-latest
     permissions:
       contents: read
       packages: write
+      id-token: write
+      attestations: write
 
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # actions/checkout v7.0.1 — https://github.com/actions/checkout/releases/tag/v7.0.1
@@ -99,7 +110,49 @@ jobs:
 
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069  # docker/setup-buildx-action v4.4.1 — https://github.com/docker/setup-buildx-action/releases/tag/v4.4.1
-        # linux/amd64 — Render free tier web service (D-091)
+        # linux/amd64 for both supported environments (D-091)
+
+      - name: Generate image metadata
+        id: metadata
+        uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302  # docker/metadata-action v6.2.0 — https://github.com/docker/metadata-action/releases/tag/v6.2.0
+        with:
+          images: ghcr.io/${{ github.repository }}/api
+          tags: |
+            type=raw,value=latest,enable=${{ github.ref == 'refs/heads/main' }}
+            type=sha,prefix=sha-,format=short
+            type=semver,pattern={{version}},enable=${{ startsWith(github.ref, 'refs/tags/v') }}
+          labels: |
+            org.opencontainers.image.source=https://github.com/${{ github.repository }}
+
+      - name: Build image for scan (linux/amd64)
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc  # docker/build-push-action v7.4.0 — https://github.com/docker/build-push-action/releases/tag/v7.4.0
+        with:
+          context: apps/api
+          platforms: linux/amd64
+          load: true
+          push: false
+          tags: blue-steel-api:scan
+          provenance: false
+          sbom: false
+
+      - name: Scan image for fixable CRITICAL vulnerabilities
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25  # aquasecurity/trivy-action 0.36.0 — https://github.com/aquasecurity/trivy-action/releases/tag/0.36.0
+        with:
+          image-ref: blue-steel-api:scan
+          scan-type: image
+          severity: CRITICAL
+          ignore-unfixed: true
+          exit-code: '1'
+          format: table
+
+      - name: Report HIGH and CRITICAL vulnerabilities
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25  # aquasecurity/trivy-action 0.36.0 — https://github.com/aquasecurity/trivy-action/releases/tag/0.36.0
+        with:
+          image-ref: blue-steel-api:scan
+          scan-type: image
+          severity: HIGH,CRITICAL
+          exit-code: '0'
+          format: table
 
       - name: Log in to GHCR
         uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550  # docker/login-action v4.8.0 — https://github.com/docker/login-action/releases/tag/v4.8.0
@@ -109,14 +162,26 @@ jobs:
           password: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Build and push Docker image (linux/amd64)
+        id: push
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc  # docker/build-push-action v7.4.0 — https://github.com/docker/build-push-action/releases/tag/v7.4.0
         with:
           context: apps/api
           platforms: linux/amd64
           push: true
-          tags: ghcr.io/${{ github.repository }}/api:latest
+          tags: ${{ steps.metadata.outputs.tags }}
+          labels: ${{ steps.metadata.outputs.labels }}
+          provenance: false
+          sbom: false
+
+      - name: Attest pushed image
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8  # actions/attest-build-provenance v4.2.2 — https://github.com/actions/attest-build-provenance/releases/tag/v4.2.2
+        with:
+          subject-name: ghcr.io/${{ github.repository }}/api
+          subject-digest: ${{ steps.push.outputs.digest }}
+          push-to-registry: true
 
       - name: Deploy to Render
+        if: github.ref == 'refs/heads/main'
         # Required GitHub secret: RENDER_DEPLOY_HOOK_URL (D-091, D-092)
         # Obtain from: Render dashboard → Service → Settings → Deploy Hook
         env:
@@ -133,6 +198,8 @@ jobs:
     needs: build-and-deploy
     if: github.ref == 'refs/heads/main' && github.event_name == 'push'
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
 
     steps:
       - name: Wait for application to become healthy
