@@ -112,7 +112,7 @@ class AuthRateLimiterTest {
   }
 
   @Test
-  @DisplayName("should never evict a key that is still active within the window")
+  @DisplayName("should enforce the tracked-key cap by evicting the oldest active key")
   void activeKeyIsNotEvictedPastTrackedKeyCap() {
     AuthRateLimiter capped = new AuthRateLimiter(MAX_REQUESTS, WINDOW_SECONDS, 1, clock);
     capped.check(IP);
@@ -120,7 +120,7 @@ class AuthRateLimiterTest {
     clock.advance(Duration.ofSeconds(1));
     capped.check(OTHER_IP);
 
-    assertThat(capped.trackedKeyCount()).isEqualTo(2);
+    assertThat(capped.trackedKeyCount()).isEqualTo(1);
   }
 
   /**

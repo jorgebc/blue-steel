@@ -4,6 +4,7 @@ import static org.mockito.Mockito.doNothing;
 import static org.mockito.Mockito.when;
 import static org.springframework.security.test.web.servlet.setup.SecurityMockMvcConfigurers.springSecurity;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
@@ -159,36 +160,33 @@ class AuthControllerTest {
   }
 
   @Test
-  @DisplayName("should return 429 AUTH_RATE_LIMITED after exceeding the per-IP login rate limit")
-  void login_exceedsRateLimit_returns429() throws Exception {
-    when(loginUseCase.login(new LoginCommand("user@example.com", "Password1!")))
-        .thenReturn(new LoginResult("access-token", "raw-refresh-token", USER_ID, false, false));
+  @DisplayName("should return 429 AUTH_RATE_LIMITED after exceeding the failed-account login limit")
+  void login_exceedsAccountFailureLimit_returns429() throws Exception {
+    when(loginUseCase.login(new LoginCommand("limited@example.com", "wrong")))
+        .thenThrow(new InvalidCredentialsException("Invalid email or password"));
 
-    // Isolated key via X-Forwarded-For so this does not consume other tests' limiter budget.
-    // Default limit is auth.rate-limit.max-requests=10; the 11th request from one IP trips.
     for (int i = 0; i < 10; i++) {
       mockMvc
           .perform(
               post("/api/v1/auth/login")
-                  .header("X-Forwarded-For", "198.51.100.42")
                   .contentType(MediaType.APPLICATION_JSON)
                   .content(
                       """
-                      { "email": "user@example.com", "password": "Password1!" }
+                      { "email": "limited@example.com", "password": "wrong" }
                       """))
-          .andExpect(status().isOk());
+          .andExpect(status().isUnauthorized());
     }
 
     mockMvc
         .perform(
             post("/api/v1/auth/login")
-                .header("X-Forwarded-For", "198.51.100.42")
                 .contentType(MediaType.APPLICATION_JSON)
                 .content(
                     """
-                    { "email": "user@example.com", "password": "Password1!" }
+                    { "email": "limited@example.com", "password": "wrong" }
                     """))
         .andExpect(status().isTooManyRequests())
+        .andExpect(header().string("Retry-After", "900"))
         .andExpect(jsonPath("$.errors[0].code").value("AUTH_RATE_LIMITED"));
   }
 

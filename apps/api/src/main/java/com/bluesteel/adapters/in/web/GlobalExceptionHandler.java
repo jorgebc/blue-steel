@@ -41,6 +41,7 @@ import java.util.List;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.http.HttpStatus;
+import org.springframework.http.ResponseEntity;
 import org.springframework.http.converter.HttpMessageNotReadableException;
 import org.springframework.security.access.AccessDeniedException;
 import org.springframework.validation.FieldError;
@@ -230,9 +231,11 @@ public class GlobalExceptionHandler {
 
   /** Client exceeded the per-IP request rate limit on the auth endpoints (login/refresh). */
   @ExceptionHandler(AuthRateLimitExceededException.class)
-  @ResponseStatus(HttpStatus.TOO_MANY_REQUESTS)
-  public ApiResponse<Void> handleAuthRateLimitExceeded(AuthRateLimitExceededException ex) {
-    return ApiResponse.error(ApiError.of("AUTH_RATE_LIMITED", ex.getMessage()));
+  public ResponseEntity<ApiResponse<Void>> handleAuthRateLimitExceeded(
+      AuthRateLimitExceededException ex) {
+    return ResponseEntity.status(HttpStatus.TOO_MANY_REQUESTS)
+        .header("Retry-After", Long.toString(ex.retryAfterSeconds()))
+        .body(ApiResponse.error(ApiError.of("AUTH_RATE_LIMITED", ex.getMessage())));
   }
 
   /** Daily LLM cost cap reached — Query Mode is temporarily unavailable (D-096). */

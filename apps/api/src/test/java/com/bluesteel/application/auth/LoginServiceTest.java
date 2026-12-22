@@ -44,6 +44,12 @@ class LoginServiceTest {
   }
 
   @Test
+  @DisplayName("should build the dummy password hash with the shared password encoder")
+  void login_buildsDummyHashWithSharedEncoder() {
+    verify(passwordEncoder).encode("dummy-password-not-used-for-authentication");
+  }
+
+  @Test
   @DisplayName("should throw InvalidCredentialsException when email is not found")
   void login_unknownEmail_throwsInvalidCredentials() {
     when(userRepository.findByEmail("unknown@example.com")).thenReturn(Optional.empty());
@@ -62,6 +68,38 @@ class LoginServiceTest {
 
     assertThatThrownBy(() -> service.login(new LoginCommand("user@example.com", "wrong")))
         .isInstanceOf(InvalidCredentialsException.class);
+  }
+
+  @Test
+  @DisplayName(
+      "should expose the same InvalidCredentialsException contract for unknown and wrong-password users")
+  void unknownAndWrongPasswordHaveSameFailureContract() {
+    when(userRepository.findByEmail("unknown@example.com")).thenReturn(Optional.empty());
+
+    UUID userId = UUID.randomUUID();
+    User user = User.create(userId, "known@example.com", "$2a$hash", false, false, Instant.now());
+    when(userRepository.findByEmail("known@example.com")).thenReturn(Optional.of(user));
+    when(passwordEncoder.matches("wrong", null)).thenReturn(false);
+    when(passwordEncoder.matches("wrong", "$2a$hash")).thenReturn(false);
+
+    InvalidCredentialsException unknown = null;
+    try {
+      service.login(new LoginCommand("unknown@example.com", "wrong"));
+    } catch (InvalidCredentialsException ex) {
+      unknown = ex;
+    }
+
+    InvalidCredentialsException wrong = null;
+    try {
+      service.login(new LoginCommand("known@example.com", "wrong"));
+    } catch (InvalidCredentialsException ex) {
+      wrong = ex;
+    }
+
+    assertThat(unknown).isNotNull();
+    assertThat(wrong).isNotNull();
+    assertThat(unknown.getClass()).isEqualTo(wrong.getClass());
+    assertThat(unknown.getMessage()).isEqualTo(wrong.getMessage());
   }
 
   @Test

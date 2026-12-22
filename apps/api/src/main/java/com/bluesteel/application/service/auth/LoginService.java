@@ -12,6 +12,7 @@ import com.bluesteel.domain.user.User;
 import java.security.SecureRandom;
 import java.time.Duration;
 import java.util.Base64;
+import java.util.Locale;
 import java.util.UUID;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -31,6 +32,7 @@ public class LoginService implements LoginUseCase {
   private final RefreshTokenRepository refreshTokenRepository;
   private final JwtPort jwtPort;
   private final PasswordEncoder passwordEncoder;
+  private final String dummyPasswordHash;
 
   public LoginService(
       UserRepository userRepository,
@@ -41,16 +43,18 @@ public class LoginService implements LoginUseCase {
     this.refreshTokenRepository = refreshTokenRepository;
     this.jwtPort = jwtPort;
     this.passwordEncoder = passwordEncoder;
+    this.dummyPasswordHash = passwordEncoder.encode("dummy-password-not-used-for-authentication");
   }
 
   @Override
   @Transactional
   public LoginResult login(LoginCommand command) {
-    User user =
-        userRepository
-            .findByEmail(command.email())
-            .orElseThrow(() -> new InvalidCredentialsException("Invalid email or password"));
+    User user = userRepository.findByEmail(normalizeEmail(command.email())).orElseGet(() -> null);
 
+    if (user == null) {
+      passwordEncoder.matches(command.password(), dummyPasswordHash);
+      throw new InvalidCredentialsException("Invalid email or password");
+    }
     if (!passwordEncoder.matches(command.password(), user.passwordHash())) {
       throw new InvalidCredentialsException("Invalid email or password");
     }
@@ -71,5 +75,9 @@ public class LoginService implements LoginUseCase {
     byte[] bytes = new byte[32];
     SECURE_RANDOM.nextBytes(bytes);
     return Base64.getUrlEncoder().withoutPadding().encodeToString(bytes);
+  }
+
+  private String normalizeEmail(String email) {
+    return email == null ? "" : email.trim().toLowerCase(Locale.ROOT);
   }
 }
