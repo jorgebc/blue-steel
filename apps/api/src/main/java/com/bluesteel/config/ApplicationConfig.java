@@ -2,10 +2,14 @@ package com.bluesteel.config;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import java.time.Clock;
+import java.util.Arrays;
+import org.springframework.beans.factory.SmartInitializingSingleton;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.beans.factory.config.ConfigurableListableBeanFactory;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.context.annotation.Primary;
+import org.springframework.context.annotation.Profile;
 import org.springframework.core.task.TaskExecutor;
 import org.springframework.scheduling.annotation.EnableAsync;
 import org.springframework.scheduling.annotation.EnableScheduling;
@@ -25,8 +29,7 @@ public class ApplicationConfig {
   @Primary
   public TaskExecutor applicationTaskExecutor() {
     ThreadPoolTaskExecutor executor = new ThreadPoolTaskExecutor();
-    // Sized for the 512 MB Render free tier: a small pool aligned with the DB pool, plus a
-    // bounded queue so background embedding work (D-063) cannot grow heap without limit.
+    // Keep background work bounded so embedding tasks (D-063) cannot grow heap without limit.
     executor.setCorePoolSize(1);
     executor.setMaxPoolSize(3);
     executor.setQueueCapacity(50);
@@ -44,15 +47,41 @@ public class ApplicationConfig {
       @Value("${query.executor.queue-capacity:20}") int queueCapacity) {
     ThreadPoolTaskExecutor executor = new ThreadPoolTaskExecutor();
     // Dedicated pool for the synchronous Query Mode LLM call (D-052): keeps it off the JVM-wide
-    // commonPool (starvation risk on the few-core Render free tier) and isolated from the
-    // embedding executor. Pool + queue also bound the worst-case cost-cap overshoot (D-096);
-    // saturation rejects rather than growing heap — unreachable below the per-user rate limit.
+    // commonPool and isolated from the embedding executor. Pool + queue bound worst-case
+    // cost-cap overshoot (D-096); saturation rejects rather than growing heap.
     executor.setCorePoolSize(poolSize);
     executor.setMaxPoolSize(poolSize);
     executor.setQueueCapacity(queueCapacity);
     executor.setThreadNamePrefix("blue-steel-query-");
     executor.initialize();
     return executor;
+  }
+
+  /** Fails production startup if any {@code Mock*Adapter} bean is registered. */
+  @Bean
+  @Profile("prod")
+  public SmartInitializingSingleton productionMockAdapterGuard(
+      ConfigurableListableBeanFactory beanFactory) {
+    return () -> {
+      String[] mockAdapters =
+          Arrays.stream(beanFactory.getBeanDefinitionNames())
+              .map(beanFactory::getType)
+              .filter(
+                  beanType ->
+                      beanType != null
+                          && beanType.getSimpleName().startsWith("Mock")
+                          && beanType.getSimpleName().endsWith("Adapter"))
+              .map(Class::getSimpleName)
+              .distinct()
+              .sorted()
+              .toArray(String[]::new);
+      if (mockAdapters.length > 0) {
+        throw new IllegalStateException(
+            "Unsafe production profile: mock adapters are active: "
+                + String.join(", ", mockAdapters)
+                + ". Activate llm-real and email-real.");
+      }
+    };
   }
 
   @Bean
