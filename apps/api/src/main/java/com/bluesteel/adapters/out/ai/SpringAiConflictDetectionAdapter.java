@@ -9,7 +9,6 @@ import com.bluesteel.domain.exception.TokenBudgetExceededException;
 import java.time.Instant;
 import java.util.List;
 import org.springframework.ai.chat.client.ChatClient;
-import org.springframework.ai.chat.client.ChatClient.CallResponseSpec;
 import org.springframework.ai.chat.client.ResponseEntity;
 import org.springframework.ai.chat.metadata.Usage;
 import org.springframework.ai.chat.model.ChatResponse;
@@ -88,10 +87,15 @@ public class SpringAiConflictDetectionAdapter implements ConflictDetectionPort {
             + "\nWrite every conflict description in "
             + PromptLanguage.displayName(contentLanguage)
             + ".";
-    CallResponseSpec callSpec = chatClient.prompt().system(systemPrompt).user(userPrompt).call();
-
     ResponseEntity<ChatResponse, ConflictDetectionResponse> responseEntity =
-        callSpec.responseEntity(ConflictDetectionResponse.class);
+        GeminiQuotaExceptionMapper.execute(
+            () ->
+                chatClient
+                    .prompt()
+                    .system(systemPrompt)
+                    .user(userPrompt)
+                    .call()
+                    .responseEntity(ConflictDetectionResponse.class));
 
     ChatResponse chatResponse = responseEntity.getResponse();
     ConflictDetectionResponse response = responseEntity.getEntity();

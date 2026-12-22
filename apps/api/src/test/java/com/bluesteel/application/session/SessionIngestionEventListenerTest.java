@@ -18,6 +18,7 @@ import com.bluesteel.application.service.session.EntityResolutionService;
 import com.bluesteel.application.service.session.ExtractionPipelineService;
 import com.bluesteel.application.service.session.SessionIngestionEventListener;
 import com.bluesteel.domain.campaign.Campaign;
+import com.bluesteel.domain.exception.GeminiQuotaExceededException;
 import com.bluesteel.domain.session.NarrativeBlock;
 import com.bluesteel.domain.session.Session;
 import java.time.Instant;
@@ -284,6 +285,35 @@ class SessionIngestionEventListenerTest {
     assertThat(session.failureReason()).isEqualTo("ENTITY_RESOLUTION_FAILED");
     verify(sessionRepository)
         .saveFailureAttempt(sessionId, attemptId, "ENTITY_RESOLUTION_FAILED", "ENTITY_RESOLUTION");
+  }
+
+  @Test
+  @DisplayName("should identify Gemini quota exhaustion as a retryable ingestion failure")
+  void onSessionSubmitted_geminiQuotaExceeded_recordsRetryableFailure() {
+    UUID sessionId = UUID.randomUUID();
+    UUID campaignId = UUID.randomUUID();
+    UUID ownerId = UUID.randomUUID();
+    String rawText = "The party reached the observatory.";
+    Session session = Session.create(sessionId, campaignId, ownerId, Instant.now());
+    NarrativeBlock block =
+        NarrativeBlock.create(UUID.randomUUID(), sessionId, rawText, 10, Instant.now());
+    GeminiQuotaExceededException quotaException =
+        new GeminiQuotaExceededException(new RuntimeException("synthetic quota"));
+    UUID attemptId = UUID.randomUUID();
+
+    when(sessionRepository.findById(sessionId)).thenReturn(Optional.of(session));
+    when(narrativeBlockRepository.findBySessionId(sessionId)).thenReturn(Optional.of(block));
+    when(campaignRepository.findById(campaignId))
+        .thenReturn(Optional.of(campaign(campaignId, ownerId)));
+    when(extractionPipelineService.run(session, rawText, CONTENT_LANGUAGE))
+        .thenThrow(quotaException);
+
+    sut.onSessionSubmitted(new SessionSubmittedEvent(sessionId, campaignId, attemptId));
+
+    assertThat(session.status()).isEqualTo(com.bluesteel.domain.session.SessionStatus.FAILED);
+    assertThat(session.failureReason()).isEqualTo("GEMINI_QUOTA_EXCEEDED");
+    verify(sessionRepository)
+        .saveFailureAttempt(sessionId, attemptId, "GEMINI_QUOTA_EXCEEDED", "EXTRACTION");
   }
 
   @Test

@@ -591,8 +591,13 @@ class SessionPersistenceAdapterIT extends TestcontainersPostgresBaseIT {
               () -> {
                 ready.countDown();
                 start.await();
-                return adapter.claimRetryAttempt(
-                    failed.id(), campaignId, oldAttemptId, 1, "PIPELINE_TIMEOUT", retryAttemptId);
+                try {
+                  return adapter.claimRetryAttempt(
+                      failed.id(), campaignId, oldAttemptId, 1, "PIPELINE_TIMEOUT", retryAttemptId);
+                } catch (DataIntegrityViolationException ex) {
+                  assertThat(ex).hasMessageContaining("sessions_one_active_per_campaign");
+                  return 0;
+                }
               });
       Future<Integer> activeInsert =
           executor.submit(
@@ -605,6 +610,7 @@ class SessionPersistenceAdapterIT extends TestcontainersPostgresBaseIT {
                   adapter.save(active);
                   return 1;
                 } catch (DataIntegrityViolationException ex) {
+                  assertThat(ex).hasMessageContaining("sessions_one_active_per_campaign");
                   return 0;
                 }
               });

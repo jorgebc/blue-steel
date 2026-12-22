@@ -8,6 +8,7 @@ import com.bluesteel.application.port.out.campaign.CampaignRepository;
 import com.bluesteel.application.port.out.session.NarrativeBlockRepository;
 import com.bluesteel.application.port.out.session.SessionRepository;
 import com.bluesteel.domain.campaign.Campaign;
+import com.bluesteel.domain.exception.GeminiQuotaExceededException;
 import com.bluesteel.domain.session.NarrativeBlock;
 import com.bluesteel.domain.session.Session;
 import java.util.List;
@@ -34,6 +35,7 @@ public class SessionIngestionEventListener {
   private static final String CONFLICT_DETECTION_FAILED = "CONFLICT_DETECTION_FAILED";
   private static final String DIFF_GENERATION_FAILED = "DIFF_GENERATION_FAILED";
   private static final String PIPELINE_DISPATCH_FAILED = "PIPELINE_DISPATCH_FAILED";
+  private static final String GEMINI_QUOTA_EXCEEDED = "GEMINI_QUOTA_EXCEEDED";
 
   private final SessionRepository sessionRepository;
   private final NarrativeBlockRepository narrativeBlockRepository;
@@ -207,20 +209,25 @@ public class SessionIngestionEventListener {
       UUID attemptId,
       Exception originalFailure)
       throws Exception {
+    String recordedFailureCode =
+        originalFailure instanceof GeminiQuotaExceededException
+            ? GEMINI_QUOTA_EXCEEDED
+            : failureCode;
     try {
       int updated =
-          sessionRepository.saveFailureAttempt(session.id(), attemptId, failureCode, failureStage);
+          sessionRepository.saveFailureAttempt(
+              session.id(), attemptId, recordedFailureCode, failureStage);
       if (updated != 1) {
         throw new IllegalStateException("Session failure write was stale or deleted");
       }
-      session.markFailed(failureCode);
+      session.markFailed(recordedFailureCode);
     } catch (Exception persistenceFailure) {
       persistenceFailure.addSuppressed(originalFailure);
       log.error(
           "Failed to persist pipeline failure sessionId={} failureCode={} "
               + "pipelineFailure={} persistenceFailure={}",
           session.id(),
-          failureCode,
+          recordedFailureCode,
           originalFailure.getClass().getName(),
           persistenceFailure.getClass().getName(),
           persistenceFailure);
@@ -229,7 +236,7 @@ public class SessionIngestionEventListener {
     log.error(
         "Pipeline stage failed sessionId={} failureCode={}",
         session.id(),
-        failureCode,
+        recordedFailureCode,
         originalFailure);
     throw originalFailure;
   }

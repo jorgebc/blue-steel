@@ -14,7 +14,7 @@
 | ORM | Spring Data JPA + Hibernate |
 | Migrations | Liquibase |
 | Auth | Spring Security (JWT HS256) |
-| LLM generation | Spring AI `ChatClient` → Google Gemini `gemini-2.5-flash` (`llm-real`, D-093) or Ollama (`llm-ollama`, D-088) |
+| LLM generation | Spring AI `ChatClient` → Google Gemini `gemini-3.5-flash-lite` (`llm-real`, D-093) or Ollama (`llm-ollama`, D-088) |
 | LLM embeddings | Spring AI `EmbeddingModel` → Google `gemini-embedding-001` (outputDimensionality=1536, `llm-real`, D-093) or Ollama `bge-m3` (1024) per profile (D-088) |
 | Vector retrieval | **Native pgvector SQL only** — `VectorStore` never used (D-062) |
 | Testing | JUnit 5, Mockito, Testcontainers, PITest, ArchUnit |
@@ -177,6 +177,8 @@ Never put business logic in controllers. Never put format validation in services
 **SonarQube (local-only):** AI-pipeline BE-engineer gate — `mvn sonar:sonar` (command in §3, setup in repo-root `CLAUDE.md` §6). Filters issues to branch-modified files; ≤2 fix attempts; not in CI.
 
 **LLM profiles (D-049, D-088, D-093):** three provider selections layered on `local` — mock (`@Profile("!llm-real & !llm-ollama")`, default dev), `llm-real` (Google Gemini — chat + embeddings under one `GEMINI_API_KEY`, D-093), `llm-ollama` (Ollama, offline). Adapters are provider-neutral (`SpringAi*`, `@Profile("llm-real | llm-ollama")`); `AiConfig` picks the active `ChatModel`/`EmbeddingModel` bean per profile. Models + dimension are env-overridable (`GEMINI_CHAT_MODEL`, `GEMINI_EMBEDDING_MODEL`; `OLLAMA_BASE_URL`, `OLLAMA_CHAT_MODEL`, `OLLAMA_EMBEDDING_MODEL`; `EMBEDDING_DIMENSION`). Changing the embedding model to a different dimension → update `EMBEDDING_DIMENSION` and recreate the DB (`docker compose down -v`).
+
+**Gemini free-tier safety:** Use only synthetic or otherwise non-sensitive campaign content with the unpaid Gemini Developer API; Google may use free-tier prompts and responses to improve its products and may have them reviewed by humans. Keep the Google Cloud project used for the API key without an active billing account, do not enable billing, and do not expose Gemini-backed access to external users. Keep `GEMINI_CHAT_MODEL` unset or override it only with a model explicitly listed on the Free tier. The application has no paid fallback.
 
 **Query Mode config knobs (D-096, D-052, D-034):** all env-overridable via `application.properties`; raise capacity from the Render dashboard, never by re-implementing.
 
