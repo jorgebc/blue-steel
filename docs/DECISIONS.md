@@ -54,10 +54,10 @@ Decision log for Blue Steel, an AI-assisted narrative memory system for tabletop
 | D-041 | OQ-A resolved — Entity resolution: two-stage pgvector + LLM | ✅ Active | Definition |
 | D-042 | OQ-E resolved — Uncertain entity card: resolution required before commit | ✅ Active | Definition |
 | D-043 | Authentication: stateless JWT (auth only); campaign role via DB (authz) | ✅ Active | Definition |
-| D-044 | Environment model: local + prod only | ✅ Active | Definition |
+| D-044 | Environment model: local + prod only | ⚠️ Superseded in part by D-115 | Definition |
 | D-045 | Frontend hosting: Vercel free tier | ✅ Active | Definition |
 | D-046 | Backend hosting: Oracle Cloud Always Free ARM VM | ⚠️ Superseded by D-091 | Definition |
-| D-047 | Database hosting: Neon free tier (PostgreSQL + pgvector) | ✅ Active | Definition |
+| D-047 | Database hosting: Neon free tier (PostgreSQL + pgvector) | ⚠️ Superseded for PROD by D-115 | Definition |
 | D-048 | CI/CD: GitHub Actions with path-filtered workflows | ✅ Active | Definition |
 | D-049 | Local dev LLM strategy: mock ports by default, real APIs via profile flag | ✅ Active | Definition |
 | D-050 | Secret management: .env file on Oracle VM, never committed | ⚠️ Superseded by D-092 | Definition |
@@ -101,8 +101,8 @@ Decision log for Blue Steel, an AI-assisted narrative memory system for tabletop
 | D-088 | Local LLM option via Ollama (`llm-ollama` profile) + configurable embedding dimension | ✅ Active | Definition |
 | D-089 | World-state commit write uses native SQL, not JPA | ✅ Active | Phase 2 |
 | D-090 | Versioning: Semantic Versioning via annotated Git tags on `main` (repo-wide, pre-1.0) | ✅ Active | Definition |
-| D-091 | Backend hosting: Render free tier (web service, amd64) | ✅ Active | Definition |
-| D-092 | Secret management: Render dashboard env vars + GitHub Actions secrets | ✅ Active | Definition |
+| D-091 | Backend hosting: Render free tier (web service, amd64) | ⚠️ Superseded for PROD by D-114 | Definition |
+| D-092 | Secret management: Render dashboard env vars + GitHub Actions secrets | ⚠️ Superseded for PROD by D-114 | Definition |
 | D-093 | LLM provider migrated to Google AI Studio (Gemini) — chat + embeddings, one key | ✅ Active | Definition |
 | D-094 | Exploration Mode (Phase 4) built before Query Mode (Phase 3) | ✅ Active | Phase 4 |
 | D-095 | Relations and events carry structured entity links | ✅ Active | Phase 4 |
@@ -123,6 +123,11 @@ Decision log for Blue Steel, an AI-assisted narrative memory system for tabletop
 | D-110 | GM edit-on-approve: optional editedDelta replaces author's proposed_delta | ✅ Active | Phase 5 |
 | D-111 | v2 build sequence: phases 5→6→7→8→9; post-1.0 SemVer minor mapping | ✅ Active | Phase 5 |
 | D-112 | Campaign export: structured JSON archive, raw-file download, GM-or-admin | ✅ Active | Phase 7 |
+| D-113 | `PATCH /me` is a partial merge; empty string clears the display name | ✅ Active | Phase 8 |
+| D-114 | PROD hosting: QNAP NAS with sibling PostgreSQL container | ✅ Active | Operations |
+| D-115 | Render + Neon are DEV-only | ✅ Active | Operations |
+| D-116 | Production and Render DEV Spring profile layout | ✅ Active | Operations |
+| D-117 | Provisional NAS HikariCP sizing | ✅ Active | Operations |
 
 ---
 
@@ -885,7 +890,8 @@ The "stateless" claim in the original decision was imprecise — it conflated au
 
 **Date:** 2026-04-09
 **Amended:** 2026-05-31
-**Status:** Active
+**Status:** Superseded in part by D-115
+**Supersession note (2026-12-22):** The local + PROD-only deployment model and Render/Neon PROD parenthetical are historical. Render + Neon now serve DEV and the QNAP NAS serves PROD; the no-staging decision remains.
 
 **Amendment note (2026-05-31):** The two-environment model (local + prod, no staging) is unchanged. The prod backend host is now **Render** (not Oracle Cloud) per D-091 — read the `prod` parenthetical below as Render + Vercel + Neon.
 
@@ -942,7 +948,8 @@ A credit card is required at Oracle signup, but Always Free resources are never 
 ### D-047 — Database hosting: Neon free tier (PostgreSQL + pgvector)
 
 **Date:** 2026-04-09
-**Status:** Active
+**Status:** Superseded for PROD by D-115
+**Supersession note (2026-12-22):** The decision below remains historical. Neon is retained for DEV only; see D-115.
 
 **Decision:**
 The production PostgreSQL database runs on Neon's free tier. Neon supports the pgvector extension, which is required for the embedding and similarity search pipeline (D-041). The free tier provides 0.5GB storage and never pauses or auto-deletes.
@@ -1897,8 +1904,9 @@ Cross-refs: D-022 (monorepo structure), D-044 (environments: local + prod only),
 ### D-091 — Backend hosting: Render free tier (web service, amd64)
 
 **Date:** 2026-05-30
-**Status:** Active
+**Status:** Superseded for PROD by D-114
 **Supersedes:** D-046
+**Supersession note (2026-12-22):** The decision below remains historical. Render is retained for DEV only; see D-115.
 
 **Decision:**
 Spring Boot API is deployed as a Docker web service on Render's free tier (amd64), pulling the image pushed to GHCR by CI. Render is triggered via a deploy hook webhook after each successful image push to `main`.
@@ -1918,8 +1926,9 @@ Oracle Cloud Always Free ARM (D-046) is perpetually "out of capacity" and cannot
 ### D-092 — Secret management: Render dashboard env vars + GitHub Actions secrets
 
 **Date:** 2026-05-30
-**Status:** Active
+**Status:** Superseded for PROD by D-114
 **Supersedes:** D-050
+**Supersession note (2026-12-22):** The decision below remains historical for PROD. Render dashboard variables remain the DEV approach; this decision does not prescribe PROD secret storage.
 
 **Decision:**
 Runtime secrets (`DATABASE_URL`, `DB_USERNAME`, `DB_PASSWORD`, `JWT_SECRET`, `GEMINI_API_KEY`, `BREVO_API_KEY`, `ADMIN_EMAIL`, `ADMIN_PASSWORD`, `CORS_ALLOWED_ORIGIN`) are stored in the Render dashboard (Service → Environment → Environment Variables). CI-only secrets (`RENDER_DEPLOY_HOOK_URL`, `RENDER_SERVICE_URL`) are stored as GitHub Actions repository secrets. No `.env` file on any server; no secrets committed.
@@ -2337,6 +2346,64 @@ The original implementation used full-replace (PUT) semantics: absent JSON field
 **Alternatives considered:**
 - **`JsonNullable<T>` wrapper** (distinguish absent from explicit-null cleanly) — the textbook JSON-Merge-Patch approach, but adds a dependency and ceremony for one clearable field; rejected for simplicity. The empty-string sentinel covers the only clear case (display name).
 - **Frontend always sends the full four-field payload** — smaller change, but contradicts the PATCH verb and leaves the full-replace trap for any future caller; rejected in favour of fixing the contract at the source.
+
+### D-114 — PROD hosting: QNAP NAS with sibling PostgreSQL container
+
+**Date:** 2026-12-22
+**Status:** Active
+
+**Decision:**
+PROD runs the backend in a 1,536 MB container on the QNAP NAS and PostgreSQL 16 with pgvector in a sibling container on a private Docker network. The frontend remains on Vercel; Gemini serves chat and embeddings, and Brevo serves transactional email. The expected JDBC URL shape is `jdbc:postgresql://postgres:5432/<db>`. TLS is intentionally omitted for database traffic confined to the private Docker network.
+
+**Reason:**
+Keeping the API and database on the NAS's private container network gives PROD a stable, self-hosted runtime and avoids making the external free-tier database a production dependency.
+
+**Alternatives considered:**
+- Render + Neon for PROD — retained only for DEV under D-115.
+
+### D-115 — Render + Neon are DEV-only
+
+**Date:** 2026-12-22
+**Status:** Active
+**Supersedes:** D-047 for PROD
+
+**Decision:**
+Render free tier hosts the DEV backend and Neon free tier hosts its PostgreSQL + pgvector database. Neither is the PROD backend or database.
+
+**Reason:**
+The free-tier services remain useful for low-cost development while the NAS is the production environment (D-114).
+
+**Alternatives considered:**
+- Using Render + Neon for both DEV and PROD — rejected because PROD is hosted on the QNAP NAS.
+
+### D-116 — Production and Render DEV Spring profile layout
+
+**Date:** 2026-12-22
+**Status:** Active
+
+**Decision:**
+The `prod` profile group activates `llm-real` and `email-real` and represents the NAS deployment. Render DEV activates `prod,render-dev`, in that order; `render-dev` overrides the port and Hikari values while inheriting the real Gemini and Brevo integrations.
+
+**Reason:**
+Keeping NAS settings in `prod` makes production the default deployment design. A separate final profile preserves the Render/Neon overrides without weakening real-provider wiring.
+
+**Alternatives considered:**
+- Keeping Render settings in `prod` — rejected because it couples production defaults to a free-tier development host.
+
+### D-117 — Provisional NAS HikariCP sizing
+
+**Date:** 2026-12-22
+**Status:** Active
+**Relates to:** D-114
+
+**Decision:**
+NAS PROD starts with Hikari `maximum-pool-size=10`, `minimum-idle=2`, and `connection-timeout=10000` ms. No explicit idle timeout, max lifetime, or keepalive override is set. These values are provisional until measured against workload; PostgreSQL's configured `max_connections=50` is the current capacity constraint.
+
+**Reason:**
+The private network and sibling database container remove the prior Neon/Render connection-budget assumptions. A modest initial pool leaves capacity for non-application database clients.
+
+**Alternatives considered:**
+- Larger initial pool — rejected until production connection and workload measurements justify it.
 
 ---
 
