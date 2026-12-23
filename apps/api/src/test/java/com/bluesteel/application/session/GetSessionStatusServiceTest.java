@@ -111,7 +111,7 @@ class GetSessionStatusServiceTest {
             null,
             Instant.now(),
             Instant.now(),
-            3,
+            4,
             UUID.randomUUID(),
             "raw diagnostic text");
     when(sessionRepository.findById(SESSION_ID)).thenReturn(Optional.of(session));
