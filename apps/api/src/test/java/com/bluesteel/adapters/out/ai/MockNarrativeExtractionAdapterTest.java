@@ -2,6 +2,9 @@ package com.bluesteel.adapters.out.ai;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import com.bluesteel.domain.session.Session;
+import java.time.Instant;
+import java.util.UUID;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
@@ -9,10 +12,14 @@ class MockNarrativeExtractionAdapterTest {
 
   private final MockNarrativeExtractionAdapter adapter = new MockNarrativeExtractionAdapter();
 
+  private Session session() {
+    return Session.create(UUID.randomUUID(), UUID.randomUUID(), UUID.randomUUID(), Instant.now());
+  }
+
   @Test
   @DisplayName("should return exactly 2 actors in the canned result")
   void extract_returnsTwoActors() {
-    var result = adapter.extract("raw text", "en");
+    var result = adapter.extract("raw text", "en", session());
 
     assertThat(result.actors()).hasSize(2);
   }
@@ -20,7 +27,7 @@ class MockNarrativeExtractionAdapterTest {
   @Test
   @DisplayName("should return exactly 1 space in the canned result")
   void extract_returnsOneSpace() {
-    var result = adapter.extract("raw text", "en");
+    var result = adapter.extract("raw text", "en", session());
 
     assertThat(result.spaces()).hasSize(1);
   }
@@ -28,7 +35,7 @@ class MockNarrativeExtractionAdapterTest {
   @Test
   @DisplayName("should return exactly 1 event in the canned result")
   void extract_returnsOneEvent() {
-    var result = adapter.extract("raw text", "en");
+    var result = adapter.extract("raw text", "en", session());
 
     assertThat(result.events()).hasSize(1);
   }
@@ -36,7 +43,7 @@ class MockNarrativeExtractionAdapterTest {
   @Test
   @DisplayName("should return exactly 1 relation in the canned result")
   void extract_returnsOneRelation() {
-    var result = adapter.extract("raw text", "en");
+    var result = adapter.extract("raw text", "en", session());
 
     assertThat(result.relations()).hasSize(1);
   }
@@ -44,7 +51,7 @@ class MockNarrativeExtractionAdapterTest {
   @Test
   @DisplayName("should emit relation source/target endpoint mentions referencing the mock entities")
   void extract_relationCarriesEndpoints() {
-    var result = adapter.extract("raw text", "en");
+    var result = adapter.extract("raw text", "en", session());
 
     var relation = result.relations().get(0);
     assertThat(relation.sourceMention()).isEqualTo("Mira");
@@ -54,7 +61,7 @@ class MockNarrativeExtractionAdapterTest {
   @Test
   @DisplayName("should emit event space/actor mentions and type referencing the mock entities")
   void extract_eventCarriesLinks() {
-    var result = adapter.extract("raw text", "en");
+    var result = adapter.extract("raw text", "en", session());
 
     var event = result.events().get(0);
     assertThat(event.spaceMention()).isEqualTo("Thornwick");
@@ -65,7 +72,7 @@ class MockNarrativeExtractionAdapterTest {
   @Test
   @DisplayName("should return a non-blank narrativeSummaryHeader")
   void extract_returnsNonBlankHeader() {
-    var result = adapter.extract("raw text", "en");
+    var result = adapter.extract("raw text", "en", session());
 
     assertThat(result.narrativeSummaryHeader()).isNotBlank();
   }
@@ -73,7 +80,7 @@ class MockNarrativeExtractionAdapterTest {
   @Test
   @DisplayName("should return the English canned summary header for the en content language")
   void extract_enLanguage_returnsEnglishHeader() {
-    var result = adapter.extract("raw text", "en");
+    var result = adapter.extract("raw text", "en", session());
 
     assertThat(result.narrativeSummaryHeader())
         .isEqualTo("The party encountered Mira and ventured into Thornwick.");
@@ -83,7 +90,7 @@ class MockNarrativeExtractionAdapterTest {
   @DisplayName(
       "should honor the es content language by returning Spanish descriptions while keeping entity structure (D-103)")
   void extract_esLanguage_returnsSpanishContent() {
-    var result = adapter.extract("raw text", "es");
+    var result = adapter.extract("raw text", "es", session());
 
     // Structure unchanged: same entity counts, proper-noun names, and event/relation links.
     assertThat(result.actors()).hasSize(2);

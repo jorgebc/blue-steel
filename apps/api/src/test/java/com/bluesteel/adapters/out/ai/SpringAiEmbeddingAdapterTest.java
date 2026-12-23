@@ -2,9 +2,15 @@ package com.bluesteel.adapters.out.ai;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
+import com.bluesteel.application.port.out.session.SessionRepository;
+import com.bluesteel.domain.exception.StaleSessionAttemptException;
+import com.bluesteel.domain.session.Session;
+import java.time.Instant;
+import java.util.UUID;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -18,12 +24,20 @@ import org.springframework.ai.embedding.EmbeddingModel;
 class SpringAiEmbeddingAdapterTest {
 
   @Mock private EmbeddingModel embeddingModel;
+  @Mock private SessionRepository sessionRepository;
 
   private SpringAiEmbeddingAdapter adapter;
+  private Session session;
 
   @BeforeEach
   void setUp() {
-    adapter = new SpringAiEmbeddingAdapter(embeddingModel);
+    session =
+        Session.create(UUID.randomUUID(), UUID.randomUUID(), UUID.randomUUID(), Instant.now());
+    session.claimInitialAttempt(UUID.randomUUID());
+    lenient()
+        .when(sessionRepository.heartbeatProcessingAttempt(session.id(), session.attemptId()))
+        .thenReturn(1);
+    adapter = new SpringAiEmbeddingAdapter(embeddingModel, sessionRepository);
   }
 
   @Test
@@ -48,5 +62,29 @@ class SpringAiEmbeddingAdapterTest {
     assertThatThrownBy(() -> adapter.embed(content))
         .isInstanceOf(RuntimeException.class)
         .hasMessageContaining("provider failure");
+  }
+
+  @Test
+  @DisplayName("should heartbeat an ingestion attempt before embedding")
+  void embed_ingestionCallHeartbeatsAttempt() {
+    String content = "Ingestion content.";
+    float[] expected = {0.5f};
+    when(embeddingModel.embed(content)).thenReturn(expected);
+
+    assertThat(adapter.embed(content, session)).isEqualTo(expected);
+
+    verify(sessionRepository).heartbeatProcessingAttempt(session.id(), session.attemptId());
+    verify(embeddingModel).embed(content);
+  }
+
+  @Test
+  @DisplayName("should not call the embedding provider when the attempt heartbeat is fenced")
+  void embed_staleAttemptDoesNotCallProvider() {
+    String content = "Ingestion content.";
+    when(sessionRepository.heartbeatProcessingAttempt(session.id(), session.attemptId()))
+        .thenReturn(0);
+
+    assertThatThrownBy(() -> adapter.embed(content, session))
+        .isInstanceOf(StaleSessionAttemptException.class);
   }
 }

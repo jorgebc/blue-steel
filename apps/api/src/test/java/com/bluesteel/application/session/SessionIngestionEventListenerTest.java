@@ -2,6 +2,7 @@ package com.bluesteel.application.session;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 import com.bluesteel.application.event.SessionSubmittedEvent;
@@ -19,6 +20,7 @@ import com.bluesteel.application.service.session.ExtractionPipelineService;
 import com.bluesteel.application.service.session.SessionIngestionEventListener;
 import com.bluesteel.domain.campaign.Campaign;
 import com.bluesteel.domain.exception.GeminiQuotaExceededException;
+import com.bluesteel.domain.exception.StaleSessionAttemptException;
 import com.bluesteel.domain.session.NarrativeBlock;
 import com.bluesteel.domain.session.Session;
 import java.time.Instant;
@@ -103,8 +105,8 @@ class SessionIngestionEventListenerTest {
         .thenReturn(Optional.of(campaign(campaignId, ownerId)));
     when(extractionPipelineService.run(session, rawText, CONTENT_LANGUAGE))
         .thenReturn(extractionResult);
-    when(entityResolutionService.run(campaignId, extractionResult)).thenReturn(List.of());
-    when(conflictDetectionService.run(campaignId, extractionResult, List.of(), CONTENT_LANGUAGE))
+    when(entityResolutionService.run(session, extractionResult)).thenReturn(List.of());
+    when(conflictDetectionService.run(session, extractionResult, List.of(), CONTENT_LANGUAGE))
         .thenReturn(List.of());
 
     sut.onSessionSubmitted(new SessionSubmittedEvent(sessionId, campaignId));
@@ -118,6 +120,73 @@ class SessionIngestionEventListenerTest {
     assertThat(sessionCaptor.getValue()).isSameAs(session);
     assertThat(textCaptor.getValue()).isEqualTo(rawText);
     assertThat(languageCaptor.getValue()).isEqualTo(CONTENT_LANGUAGE);
+  }
+
+  @Test
+  @DisplayName("should quietly stop when the current attempt was recovered before extraction")
+  void onSessionSubmitted_recoveredAttempt_doesNotRecordFailureOrRunLaterStages() {
+    UUID sessionId = UUID.randomUUID();
+    UUID campaignId = UUID.randomUUID();
+    UUID ownerId = UUID.randomUUID();
+    UUID attemptId = UUID.randomUUID();
+    Session session = Session.create(sessionId, campaignId, ownerId, Instant.now());
+    NarrativeBlock block =
+        NarrativeBlock.create(UUID.randomUUID(), sessionId, "A session summary.", 5, Instant.now());
+
+    when(sessionRepository.findById(sessionId)).thenReturn(Optional.of(session));
+    when(narrativeBlockRepository.findBySessionId(sessionId)).thenReturn(Optional.of(block));
+    when(campaignRepository.findById(campaignId))
+        .thenReturn(Optional.of(campaign(campaignId, ownerId)));
+    when(extractionPipelineService.run(session, block.rawSummaryText(), CONTENT_LANGUAGE))
+        .thenThrow(new StaleSessionAttemptException());
+
+    sut.onSessionSubmitted(new SessionSubmittedEvent(sessionId, campaignId, attemptId));
+
+    verify(sessionRepository, org.mockito.Mockito.never())
+        .saveFailureAttempt(sessionId, attemptId, "EXTRACTION_FAILED", "EXTRACTION");
+    verifyNoInteractions(entityResolutionService, conflictDetectionService, diffGenerationService);
+  }
+
+  @Test
+  @DisplayName("should stop a queued event when its session was already marked failed")
+  void onSessionSubmitted_queuedAttemptAlreadyFailed_doesNotRunPipeline() {
+    UUID sessionId = UUID.randomUUID();
+    UUID campaignId = UUID.randomUUID();
+    UUID attemptId = UUID.randomUUID();
+    when(sessionRepository.claimInitialAttempt(sessionId, attemptId)).thenReturn(0);
+
+    sut.onSessionSubmitted(new SessionSubmittedEvent(sessionId, campaignId, attemptId));
+
+    verifyNoInteractions(
+        narrativeBlockRepository,
+        campaignRepository,
+        extractionPipelineService,
+        entityResolutionService,
+        conflictDetectionService,
+        diffGenerationService);
+  }
+
+  @Test
+  @DisplayName("should stop an old attempt after a manual retry claims a new attempt id")
+  void onSessionSubmitted_retriedSessionOldAttempt_doesNotRunPipeline() {
+    UUID sessionId = UUID.randomUUID();
+    UUID campaignId = UUID.randomUUID();
+    UUID ownerId = UUID.randomUUID();
+    UUID oldAttemptId = UUID.randomUUID();
+    UUID currentAttemptId = UUID.randomUUID();
+    Session currentSession = Session.create(sessionId, campaignId, ownerId, Instant.now());
+    currentSession.claimInitialAttempt(currentAttemptId);
+    when(sessionRepository.findById(sessionId)).thenReturn(Optional.of(currentSession));
+
+    sut.onSessionSubmitted(new SessionSubmittedEvent(sessionId, campaignId, oldAttemptId, true));
+
+    verifyNoInteractions(
+        narrativeBlockRepository,
+        campaignRepository,
+        extractionPipelineService,
+        entityResolutionService,
+        conflictDetectionService,
+        diffGenerationService);
   }
 
   @Test
@@ -141,18 +210,18 @@ class SessionIngestionEventListenerTest {
         .thenReturn(Optional.of(campaign(campaignId, ownerId)));
     when(extractionPipelineService.run(session, rawText, CONTENT_LANGUAGE))
         .thenReturn(extractionResult);
-    when(entityResolutionService.run(campaignId, extractionResult)).thenReturn(List.of());
-    when(conflictDetectionService.run(campaignId, extractionResult, List.of(), CONTENT_LANGUAGE))
+    when(entityResolutionService.run(session, extractionResult)).thenReturn(List.of());
+    when(conflictDetectionService.run(session, extractionResult, List.of(), CONTENT_LANGUAGE))
         .thenReturn(List.of());
 
     sut.onSessionSubmitted(new SessionSubmittedEvent(sessionId, campaignId));
 
-    ArgumentCaptor<UUID> campaignIdCaptor = ArgumentCaptor.forClass(UUID.class);
+    ArgumentCaptor<Session> sessionCaptor = ArgumentCaptor.forClass(Session.class);
     ArgumentCaptor<ExtractionResult> extractionCaptor =
         ArgumentCaptor.forClass(ExtractionResult.class);
-    verify(entityResolutionService).run(campaignIdCaptor.capture(), extractionCaptor.capture());
+    verify(entityResolutionService).run(sessionCaptor.capture(), extractionCaptor.capture());
 
-    assertThat(campaignIdCaptor.getValue()).isEqualTo(campaignId);
+    assertThat(sessionCaptor.getValue()).isSameAs(session);
     assertThat(extractionCaptor.getValue()).isSameAs(extractionResult);
   }
 
@@ -178,14 +247,14 @@ class SessionIngestionEventListenerTest {
         .thenReturn(Optional.of(campaign(campaignId, ownerId)));
     when(extractionPipelineService.run(session, rawText, CONTENT_LANGUAGE))
         .thenReturn(extractionResult);
-    when(entityResolutionService.run(campaignId, extractionResult)).thenReturn(List.of(resolved));
+    when(entityResolutionService.run(session, extractionResult)).thenReturn(List.of(resolved));
     when(conflictDetectionService.run(
-            campaignId, extractionResult, List.of(resolved), CONTENT_LANGUAGE))
+            session, extractionResult, List.of(resolved), CONTENT_LANGUAGE))
         .thenReturn(List.of(new ConflictWarning("Mira", "Contradiction found.")));
 
     sut.onSessionSubmitted(new SessionSubmittedEvent(sessionId, campaignId));
 
-    ArgumentCaptor<UUID> campaignIdCaptor = ArgumentCaptor.forClass(UUID.class);
+    ArgumentCaptor<Session> sessionCaptor = ArgumentCaptor.forClass(Session.class);
     ArgumentCaptor<ExtractionResult> extractionCaptor =
         ArgumentCaptor.forClass(ExtractionResult.class);
     ArgumentCaptor<List<ResolvedEntity>> resolvedCaptor =
@@ -193,12 +262,12 @@ class SessionIngestionEventListenerTest {
     ArgumentCaptor<String> languageCaptor = ArgumentCaptor.forClass(String.class);
     verify(conflictDetectionService)
         .run(
-            campaignIdCaptor.capture(),
+            sessionCaptor.capture(),
             extractionCaptor.capture(),
             resolvedCaptor.capture(),
             languageCaptor.capture());
 
-    assertThat(campaignIdCaptor.getValue()).isEqualTo(campaignId);
+    assertThat(sessionCaptor.getValue()).isSameAs(session);
     assertThat(extractionCaptor.getValue()).isSameAs(extractionResult);
     assertThat(resolvedCaptor.getValue()).containsExactly(resolved);
     assertThat(languageCaptor.getValue()).isEqualTo(CONTENT_LANGUAGE);
@@ -228,9 +297,9 @@ class SessionIngestionEventListenerTest {
         .thenReturn(Optional.of(campaign(campaignId, ownerId)));
     when(extractionPipelineService.run(session, rawText, CONTENT_LANGUAGE))
         .thenReturn(extractionResult);
-    when(entityResolutionService.run(campaignId, extractionResult)).thenReturn(List.of(resolved));
+    when(entityResolutionService.run(session, extractionResult)).thenReturn(List.of(resolved));
     when(conflictDetectionService.run(
-            campaignId, extractionResult, List.of(resolved), CONTENT_LANGUAGE))
+            session, extractionResult, List.of(resolved), CONTENT_LANGUAGE))
         .thenReturn(List.of(conflict));
 
     sut.onSessionSubmitted(new SessionSubmittedEvent(sessionId, campaignId));
@@ -277,7 +346,7 @@ class SessionIngestionEventListenerTest {
     when(campaignRepository.findById(campaignId))
         .thenReturn(Optional.of(campaign(campaignId, ownerId)));
     when(extractionPipelineService.run(session, rawText, CONTENT_LANGUAGE)).thenReturn(extraction);
-    when(entityResolutionService.run(campaignId, extraction)).thenThrow(resolutionFailure);
+    when(entityResolutionService.run(session, extraction)).thenThrow(resolutionFailure);
 
     sut.onSessionSubmitted(new SessionSubmittedEvent(sessionId, campaignId, attemptId));
 
@@ -339,8 +408,8 @@ class SessionIngestionEventListenerTest {
     when(campaignRepository.findById(campaignId))
         .thenReturn(Optional.of(campaign(campaignId, ownerId)));
     when(extractionPipelineService.run(session, rawText, CONTENT_LANGUAGE)).thenReturn(extraction);
-    when(entityResolutionService.run(campaignId, extraction)).thenReturn(resolved);
-    when(conflictDetectionService.run(campaignId, extraction, resolved, CONTENT_LANGUAGE))
+    when(entityResolutionService.run(session, extraction)).thenReturn(resolved);
+    when(conflictDetectionService.run(session, extraction, resolved, CONTENT_LANGUAGE))
         .thenThrow(conflictFailure);
 
     sut.onSessionSubmitted(new SessionSubmittedEvent(sessionId, campaignId, attemptId));
@@ -394,7 +463,7 @@ class SessionIngestionEventListenerTest {
     when(campaignRepository.findById(campaignId))
         .thenReturn(Optional.of(campaign(campaignId, ownerId)));
     when(extractionPipelineService.run(session, rawText, CONTENT_LANGUAGE)).thenReturn(extraction);
-    when(entityResolutionService.run(campaignId, extraction)).thenThrow(resolutionFailure);
+    when(entityResolutionService.run(session, extraction)).thenThrow(resolutionFailure);
     when(sessionRepository.saveFailureAttempt(
             sessionId, attemptId, "ENTITY_RESOLUTION_FAILED", "ENTITY_RESOLUTION"))
         .thenThrow(persistenceFailure);
@@ -466,8 +535,8 @@ class SessionIngestionEventListenerTest {
         .thenReturn(Optional.of(campaign(campaignId, ownerId)));
     when(extractionPipelineService.run(processing, rawText, CONTENT_LANGUAGE))
         .thenReturn(extraction);
-    when(entityResolutionService.run(campaignId, extraction)).thenReturn(List.of());
-    when(conflictDetectionService.run(campaignId, extraction, List.of(), CONTENT_LANGUAGE))
+    when(entityResolutionService.run(processing, extraction)).thenReturn(List.of());
+    when(conflictDetectionService.run(processing, extraction, List.of(), CONTENT_LANGUAGE))
         .thenReturn(List.of());
 
     sut.onSessionSubmitted(new SessionSubmittedEvent(sessionId, campaignId, attemptId, true));

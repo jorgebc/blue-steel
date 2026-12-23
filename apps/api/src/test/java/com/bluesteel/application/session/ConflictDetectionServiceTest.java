@@ -15,6 +15,8 @@ import com.bluesteel.application.port.out.embedding.EmbeddingPort;
 import com.bluesteel.application.port.out.ingestion.ConflictDetectionPort;
 import com.bluesteel.application.port.out.ingestion.EntitySimilaritySearchPort;
 import com.bluesteel.application.service.session.ConflictDetectionService;
+import com.bluesteel.domain.session.Session;
+import java.time.Instant;
 import java.util.List;
 import java.util.UUID;
 import org.junit.jupiter.api.BeforeEach;
@@ -34,7 +36,6 @@ class ConflictDetectionServiceTest {
   @Mock private EmbeddingPort embeddingPort;
   @Mock private EntitySimilaritySearchPort entitySimilaritySearchPort;
   @Mock private ConflictDetectionPort conflictDetectionPort;
-
   private ConflictDetectionService sut;
 
   @BeforeEach
@@ -42,6 +43,13 @@ class ConflictDetectionServiceTest {
     sut =
         new ConflictDetectionService(
             embeddingPort, entitySimilaritySearchPort, conflictDetectionPort, CONTEXT_TOP_N);
+  }
+
+  private Session activeSession(UUID campaignId) {
+    Session session =
+        Session.create(UUID.randomUUID(), campaignId, UUID.randomUUID(), Instant.now());
+    session.claimInitialAttempt(UUID.randomUUID());
+    return session;
   }
 
   @Test
@@ -54,7 +62,8 @@ class ConflictDetectionServiceTest {
         new ExtractionResult("A quiet session.", List.of(mention), List.of(), List.of(), List.of());
     ResolvedEntity newEntity = new ResolvedEntity(mention, ResolutionOutcome.NEW, null);
 
-    List<ConflictWarning> result = sut.run(campaignId, extraction, List.of(newEntity), "en");
+    List<ConflictWarning> result =
+        sut.run(activeSession(campaignId), extraction, List.of(newEntity), "en");
 
     assertThat(result).isEmpty();
     verifyNoInteractions(embeddingPort, entitySimilaritySearchPort, conflictDetectionPort);
@@ -67,7 +76,7 @@ class ConflictDetectionServiceTest {
     ExtractionResult extraction =
         new ExtractionResult("No entities.", List.of(), List.of(), List.of(), List.of());
 
-    List<ConflictWarning> result = sut.run(campaignId, extraction, List.of(), "en");
+    List<ConflictWarning> result = sut.run(activeSession(campaignId), extraction, List.of(), "en");
 
     assertThat(result).isEmpty();
     verifyNoInteractions(embeddingPort, entitySimilaritySearchPort, conflictDetectionPort);
@@ -84,7 +93,8 @@ class ConflictDetectionServiceTest {
             "Stranger appeared.", List.of(mention), List.of(), List.of(), List.of());
     ResolvedEntity uncertain = new ResolvedEntity(mention, ResolutionOutcome.UNCERTAIN, null);
 
-    List<ConflictWarning> result = sut.run(campaignId, extraction, List.of(uncertain), "en");
+    List<ConflictWarning> result =
+        sut.run(activeSession(campaignId), extraction, List.of(uncertain), "en");
 
     assertThat(result).isEmpty();
     verifyNoInteractions(embeddingPort, entitySimilaritySearchPort, conflictDetectionPort);
@@ -104,7 +114,8 @@ class ConflictDetectionServiceTest {
         new ResolvedEntity(mention, ResolutionOutcome.MATCH, existingEntityId);
 
     float[] queryVector = {1.0f, 0.0f};
-    when(embeddingPort.embed("Mira led the assault.")).thenReturn(queryVector);
+    Session session = activeSession(campaignId);
+    when(embeddingPort.embed("Mira led the assault.", session)).thenReturn(queryVector);
     when(entitySimilaritySearchPort.search(queryVector, campaignId, "actor", CONTEXT_TOP_N))
         .thenReturn(List.of());
     when(entitySimilaritySearchPort.search(queryVector, campaignId, "space", CONTEXT_TOP_N))
@@ -119,16 +130,21 @@ class ConflictDetectionServiceTest {
     ArgumentCaptor<List<EntityContext>> contextCaptor =
         ArgumentCaptor.forClass((Class<List<EntityContext>>) (Class<?>) List.class);
     ArgumentCaptor<String> languageCaptor = ArgumentCaptor.forClass(String.class);
+    ArgumentCaptor<Session> sessionCaptor = ArgumentCaptor.forClass(Session.class);
     when(conflictDetectionPort.detect(
-            extractionCaptor.capture(), contextCaptor.capture(), languageCaptor.capture()))
+            extractionCaptor.capture(),
+            contextCaptor.capture(),
+            languageCaptor.capture(),
+            sessionCaptor.capture()))
         .thenReturn(List.of());
 
-    List<ConflictWarning> result = sut.run(campaignId, extraction, List.of(matchEntity), "es");
+    List<ConflictWarning> result = sut.run(session, extraction, List.of(matchEntity), "es");
 
     assertThat(result).isEmpty();
     assertThat(extractionCaptor.getValue()).isSameAs(extraction);
     assertThat(contextCaptor.getValue()).isEmpty();
     assertThat(languageCaptor.getValue()).isEqualTo("es");
+    assertThat(sessionCaptor.getValue()).isSameAs(session);
   }
 
   @Test
@@ -145,7 +161,8 @@ class ConflictDetectionServiceTest {
         new ResolvedEntity(mention, ResolutionOutcome.MATCH, existingEntityId);
 
     float[] queryVector = {0.5f};
-    when(embeddingPort.embed("Aldric fell.")).thenReturn(queryVector);
+    Session session = activeSession(campaignId);
+    when(embeddingPort.embed("Aldric fell.", session)).thenReturn(queryVector);
 
     SimilarityResult candidate =
         new SimilarityResult(
@@ -170,12 +187,16 @@ class ConflictDetectionServiceTest {
     ArgumentCaptor<List<EntityContext>> contextCaptor =
         ArgumentCaptor.forClass((Class<List<EntityContext>>) (Class<?>) List.class);
     ArgumentCaptor<String> languageCaptor = ArgumentCaptor.forClass(String.class);
+    ArgumentCaptor<Session> sessionCaptor = ArgumentCaptor.forClass(Session.class);
     ConflictWarning warning = new ConflictWarning("Aldric", "Described as fallen but was alive.");
     when(conflictDetectionPort.detect(
-            extractionCaptor.capture(), contextCaptor.capture(), languageCaptor.capture()))
+            extractionCaptor.capture(),
+            contextCaptor.capture(),
+            languageCaptor.capture(),
+            sessionCaptor.capture()))
         .thenReturn(List.of(warning));
 
-    List<ConflictWarning> result = sut.run(campaignId, extraction, List.of(matchEntity), "es");
+    List<ConflictWarning> result = sut.run(session, extraction, List.of(matchEntity), "es");
 
     assertThat(result).containsExactly(warning);
     assertThat(languageCaptor.getValue()).isEqualTo("es");

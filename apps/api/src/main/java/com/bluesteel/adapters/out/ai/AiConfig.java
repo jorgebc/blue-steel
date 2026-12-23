@@ -1,9 +1,16 @@
 package com.bluesteel.adapters.out.ai;
 
+import com.google.genai.Client;
+import com.google.genai.types.HttpOptions;
+import com.google.genai.types.HttpRetryOptions;
 import org.springframework.ai.chat.client.ChatClient;
 import org.springframework.ai.chat.model.ChatModel;
 import org.springframework.ai.embedding.EmbeddingModel;
+import org.springframework.ai.google.genai.embedding.GoogleGenAiEmbeddingConnectionDetails;
+import org.springframework.ai.model.google.genai.autoconfigure.chat.GoogleGenAiConnectionProperties;
+import org.springframework.ai.model.google.genai.autoconfigure.embedding.GoogleGenAiEmbeddingConnectionProperties;
 import org.springframework.ai.ollama.OllamaEmbeddingModel;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnMissingBean;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.context.annotation.Profile;
@@ -34,6 +41,32 @@ import org.springframework.context.annotation.Profile;
  */
 @Configuration
 public class AiConfig {
+
+  @Bean(destroyMethod = "close")
+  @Profile("llm-real")
+  @ConditionalOnMissingBean(Client.class)
+  public Client googleGenAiClient(GoogleGenAiConnectionProperties connectionProperties) {
+    HttpOptions httpOptions =
+        HttpOptions.builder()
+            .apiVersion("v1beta")
+            .retryOptions(HttpRetryOptions.builder().attempts(1).build())
+            .build();
+    return Client.builder()
+        .apiKey(connectionProperties.getApiKey())
+        .httpOptions(httpOptions)
+        .build();
+  }
+
+  @Bean
+  @Profile("llm-real")
+  @ConditionalOnMissingBean(GoogleGenAiEmbeddingConnectionDetails.class)
+  public GoogleGenAiEmbeddingConnectionDetails googleGenAiEmbeddingConnectionDetails(
+      GoogleGenAiEmbeddingConnectionProperties connectionProperties, Client client) {
+    return GoogleGenAiEmbeddingConnectionDetails.builder()
+        .apiKey(connectionProperties.getApiKey())
+        .genAiClient(client)
+        .build();
+  }
 
   /**
    * {@link ChatClient} for real LLM calls via Google Gemini. The {@code ChatModel} is

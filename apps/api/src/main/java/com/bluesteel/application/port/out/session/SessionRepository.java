@@ -24,8 +24,8 @@ public interface SessionRepository {
       String expectedFailureReason,
       UUID newAttemptId);
 
-  /** Fenced processing heartbeat/write for the current attempt. */
-  int saveProcessingAttempt(UUID sessionId, UUID attemptId);
+  /** Commits a fenced processing heartbeat for the current attempt in its own transaction. */
+  int heartbeatProcessingAttempt(UUID sessionId, UUID attemptId);
 
   /** Fenced draft diff write for the current attempt. */
   int saveDraftAttempt(UUID sessionId, UUID attemptId, String diffPayload);

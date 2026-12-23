@@ -13,6 +13,7 @@ import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Sort;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Component;
+import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 
 /** JPA-backed implementation of {@link SessionRepository}. */
@@ -58,9 +59,9 @@ public class SessionPersistenceAdapter implements SessionRepository {
   }
 
   @Override
-  @Transactional
-  public int saveProcessingAttempt(UUID sessionId, UUID attemptId) {
-    return jpaRepository.saveProcessingAttempt(sessionId, attemptId);
+  @Transactional(propagation = Propagation.REQUIRES_NEW)
+  public int heartbeatProcessingAttempt(UUID sessionId, UUID attemptId) {
+    return jpaRepository.heartbeatProcessingAttempt(sessionId, attemptId);
   }
 
   @Override

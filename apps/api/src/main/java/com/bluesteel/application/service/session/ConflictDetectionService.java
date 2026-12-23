@@ -9,6 +9,7 @@ import com.bluesteel.application.model.ingestion.SimilarityResult;
 import com.bluesteel.application.port.out.embedding.EmbeddingPort;
 import com.bluesteel.application.port.out.ingestion.ConflictDetectionPort;
 import com.bluesteel.application.port.out.ingestion.EntitySimilaritySearchPort;
+import com.bluesteel.domain.session.Session;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
@@ -60,10 +61,11 @@ public class ConflictDetectionService {
    * @return non-blocking {@link ConflictWarning}s to surface in the diff (possibly empty)
    */
   public List<ConflictWarning> run(
-      UUID campaignId,
+      Session session,
       ExtractionResult extraction,
       List<ResolvedEntity> resolved,
       String contentLanguage) {
+    UUID campaignId = session.campaignId();
     log.info("Starting conflict detection stage campaignId={}", campaignId);
 
     boolean hasMatch = resolved.stream().anyMatch(r -> r.outcome() == ResolutionOutcome.MATCH);
@@ -72,7 +74,7 @@ public class ConflictDetectionService {
       return List.of();
     }
 
-    float[] queryVector = embeddingPort.embed(extraction.narrativeSummaryHeader());
+    float[] queryVector = embeddingPort.embed(extraction.narrativeSummaryHeader(), session);
 
     List<EntityContext> relevantContext = new ArrayList<>();
     for (String entityType : ENTITY_TYPES) {
@@ -91,7 +93,7 @@ public class ConflictDetectionService {
     }
 
     List<ConflictWarning> warnings =
-        conflictDetectionPort.detect(extraction, relevantContext, contentLanguage);
+        conflictDetectionPort.detect(extraction, relevantContext, contentLanguage, session);
     log.info("Conflict detection complete campaignId={} warnings={}", campaignId, warnings.size());
     return warnings;
   }

@@ -14,6 +14,8 @@ import com.bluesteel.application.port.out.embedding.EmbeddingPort;
 import com.bluesteel.application.port.out.ingestion.EntityResolutionPort;
 import com.bluesteel.application.port.out.ingestion.EntitySimilaritySearchPort;
 import com.bluesteel.application.service.session.EntityResolutionService;
+import com.bluesteel.domain.session.Session;
+import java.time.Instant;
 import java.util.List;
 import java.util.UUID;
 import org.junit.jupiter.api.BeforeEach;
@@ -34,7 +36,6 @@ class EntityResolutionServiceTest {
   @Mock private EmbeddingPort embeddingPort;
   @Mock private EntitySimilaritySearchPort entitySimilaritySearchPort;
   @Mock private EntityResolutionPort entityResolutionPort;
-
   private EntityResolutionService sut;
 
   @BeforeEach
@@ -48,6 +49,13 @@ class EntityResolutionServiceTest {
             TOP_N);
   }
 
+  private Session activeSession(UUID campaignId) {
+    Session session =
+        Session.create(UUID.randomUUID(), campaignId, UUID.randomUUID(), Instant.now());
+    session.claimInitialAttempt(UUID.randomUUID());
+    return session;
+  }
+
   @Test
   @DisplayName(
       "should classify mention as NEW without calling EntityResolutionPort when max similarity is below the floor")
@@ -59,7 +67,8 @@ class EntityResolutionServiceTest {
 
     float[] embedding = {1.0f, 0.0f};
     String mentionContent = "Thornwick A wizard";
-    when(embeddingPort.embed(mentionContent)).thenReturn(embedding);
+    Session session = activeSession(campaignId);
+    when(embeddingPort.embed(mentionContent, session)).thenReturn(embedding);
 
     // Below-floor candidate: similarity 0.5 < 0.75
     SimilarityResult lowCandidate =
@@ -67,7 +76,7 @@ class EntityResolutionServiceTest {
     when(entitySimilaritySearchPort.search(embedding, campaignId, "actor", TOP_N))
         .thenReturn(List.of(lowCandidate));
 
-    List<ResolvedEntity> results = sut.run(campaignId, extraction);
+    List<ResolvedEntity> results = sut.run(session, extraction);
 
     assertThat(results).hasSize(1);
     assertThat(results.get(0).outcome()).isEqualTo(ResolutionOutcome.NEW);
@@ -88,11 +97,12 @@ class EntityResolutionServiceTest {
         new ExtractionResult("Header.", List.of(mention), List.of(), List.of(), List.of());
 
     float[] embedding = {0.0f, 1.0f};
-    when(embeddingPort.embed("Brand New Hero Unknown")).thenReturn(embedding);
+    Session session = activeSession(campaignId);
+    when(embeddingPort.embed("Brand New Hero Unknown", session)).thenReturn(embedding);
     when(entitySimilaritySearchPort.search(embedding, campaignId, "actor", TOP_N))
         .thenReturn(List.of());
 
-    List<ResolvedEntity> results = sut.run(campaignId, extraction);
+    List<ResolvedEntity> results = sut.run(session, extraction);
 
     assertThat(results).hasSize(1);
     assertThat(results.get(0).outcome()).isEqualTo(ResolutionOutcome.NEW);
@@ -111,7 +121,8 @@ class EntityResolutionServiceTest {
         new ExtractionResult("Header.", List.of(mention), List.of(), List.of(), List.of());
 
     float[] embedding = {1.0f, 0.0f};
-    when(embeddingPort.embed("Mira A scout")).thenReturn(embedding);
+    Session session = activeSession(campaignId);
+    when(embeddingPort.embed("Mira A scout", session)).thenReturn(embedding);
 
     // Above-floor candidate: similarity 0.9 >= 0.75
     SimilarityResult highCandidate =
@@ -139,11 +150,13 @@ class EntityResolutionServiceTest {
         ArgumentCaptor.forClass((Class<List<EntityContext>>) (Class<?>) List.class);
     ArgumentCaptor<List<ExtractedMention>> mentionsCaptor =
         ArgumentCaptor.forClass((Class<List<ExtractedMention>>) (Class<?>) List.class);
+    ArgumentCaptor<Session> sessionCaptor = ArgumentCaptor.forClass(Session.class);
 
-    when(entityResolutionPort.resolve(mentionsCaptor.capture(), contextsCaptor.capture()))
+    when(entityResolutionPort.resolve(
+            mentionsCaptor.capture(), contextsCaptor.capture(), sessionCaptor.capture()))
         .thenReturn(List.of(matchResult));
 
-    List<ResolvedEntity> results = sut.run(campaignId, extraction);
+    List<ResolvedEntity> results = sut.run(session, extraction);
 
     assertThat(results).hasSize(1);
     assertThat(results.get(0).outcome()).isEqualTo(ResolutionOutcome.MATCH);
@@ -151,6 +164,7 @@ class EntityResolutionServiceTest {
 
     // Verify the mention was forwarded as a singleton list
     assertThat(mentionsCaptor.getValue()).containsExactly(mention);
+    assertThat(sessionCaptor.getValue()).isSameAs(session);
 
     // Verify the SimilarityResult was correctly mapped to EntityContext
     assertThat(contextsCaptor.getValue()).containsExactly(expectedContext);
@@ -168,8 +182,9 @@ class EntityResolutionServiceTest {
 
     float[] actorEmbedding = {1.0f, 0.0f};
     float[] spaceEmbedding = {0.0f, 1.0f};
-    when(embeddingPort.embed("Aldric Warrior")).thenReturn(actorEmbedding);
-    when(embeddingPort.embed("Fortress A stronghold")).thenReturn(spaceEmbedding);
+    Session session = activeSession(campaignId);
+    when(embeddingPort.embed("Aldric Warrior", session)).thenReturn(actorEmbedding);
+    when(embeddingPort.embed("Fortress A stronghold", session)).thenReturn(spaceEmbedding);
 
     // Both below floor — both NEW
     when(entitySimilaritySearchPort.search(actorEmbedding, campaignId, "actor", TOP_N))
@@ -177,7 +192,7 @@ class EntityResolutionServiceTest {
     when(entitySimilaritySearchPort.search(spaceEmbedding, campaignId, "space", TOP_N))
         .thenReturn(List.of());
 
-    List<ResolvedEntity> results = sut.run(campaignId, extraction);
+    List<ResolvedEntity> results = sut.run(session, extraction);
 
     assertThat(results).hasSize(2);
     assertThat(results).allMatch(r -> r.outcome() == ResolutionOutcome.NEW);

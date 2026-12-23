@@ -3,6 +3,7 @@ package com.bluesteel.application.port.out.ingestion;
 import com.bluesteel.application.model.ingestion.ConflictWarning;
 import com.bluesteel.application.model.ingestion.EntityContext;
 import com.bluesteel.application.model.ingestion.ExtractionResult;
+import com.bluesteel.domain.session.Session;
 import java.util.List;
 
 /**
@@ -16,5 +17,8 @@ import java.util.List;
 public interface ConflictDetectionPort {
 
   List<ConflictWarning> detect(
-      ExtractionResult extraction, List<EntityContext> relevantContext, String contentLanguage);
+      ExtractionResult extraction,
+      List<EntityContext> relevantContext,
+      String contentLanguage,
+      Session session);
 }

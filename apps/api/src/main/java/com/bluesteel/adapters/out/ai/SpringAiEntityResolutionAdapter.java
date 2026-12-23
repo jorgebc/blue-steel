@@ -5,8 +5,10 @@ import com.bluesteel.application.model.ingestion.ExtractedMention;
 import com.bluesteel.application.model.ingestion.ResolutionOutcome;
 import com.bluesteel.application.model.ingestion.ResolvedEntity;
 import com.bluesteel.application.port.out.ingestion.EntityResolutionPort;
+import com.bluesteel.application.port.out.session.SessionRepository;
 import com.bluesteel.config.LlmCostLogger;
 import com.bluesteel.domain.exception.TokenBudgetExceededException;
+import com.bluesteel.domain.session.Session;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
@@ -67,27 +69,31 @@ public class SpringAiEntityResolutionAdapter implements EntityResolutionPort {
   private final ChatClient chatClient;
   private final LlmCostLogger costLogger;
   private final int maxContextTokens;
+  private final SessionRepository sessionRepository;
 
   public SpringAiEntityResolutionAdapter(
       ChatClient chatClient,
       LlmCostLogger costLogger,
+      SessionRepository sessionRepository,
       @Value("${blue-steel.llm.resolution-max-tokens}") int maxContextTokens) {
     this.chatClient = chatClient;
     this.costLogger = costLogger;
+    this.sessionRepository = sessionRepository;
     this.maxContextTokens = maxContextTokens;
   }
 
   @Override
   public List<ResolvedEntity> resolve(
-      List<ExtractedMention> mentions, List<EntityContext> candidateContext) {
+      List<ExtractedMention> mentions, List<EntityContext> candidateContext, Session session) {
     List<ResolvedEntity> results = new ArrayList<>(mentions.size());
     for (ExtractedMention mention : mentions) {
-      results.add(resolveOne(mention, candidateContext));
+      results.add(resolveOne(mention, candidateContext, session));
     }
     return results;
   }
 
-  private ResolvedEntity resolveOne(ExtractedMention mention, List<EntityContext> candidates) {
+  private ResolvedEntity resolveOne(
+      ExtractedMention mention, List<EntityContext> candidates, Session session) {
     String userPrompt = buildUserPrompt(mention, candidates);
     int estimated = TokenEstimator.estimate(userPrompt);
     if (estimated > maxContextTokens) {
@@ -96,6 +102,7 @@ public class SpringAiEntityResolutionAdapter implements EntityResolutionPort {
 
     Instant start = Instant.now();
 
+    SessionAttemptHeartbeat.beforeProviderCall(sessionRepository, session);
     ResponseEntity<ChatResponse, EntityResolutionDecision> responseEntity =
         GeminiQuotaExceptionMapper.execute(
             () ->

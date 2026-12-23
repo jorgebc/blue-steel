@@ -11,6 +11,7 @@ import com.bluesteel.application.model.ingestion.SimilarityResult;
 import com.bluesteel.application.port.out.embedding.EmbeddingPort;
 import com.bluesteel.application.port.out.ingestion.EntityResolutionPort;
 import com.bluesteel.application.port.out.ingestion.EntitySimilaritySearchPort;
+import com.bluesteel.domain.session.Session;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
@@ -62,41 +63,42 @@ public class EntityResolutionService {
    * @param extraction the structured output from the extraction stage
    * @return one {@link ResolvedEntity} per mention across all entity types
    */
-  public List<ResolvedEntity> run(UUID campaignId, ExtractionResult extraction) {
+  public List<ResolvedEntity> run(Session session, ExtractionResult extraction) {
+    UUID campaignId = session.campaignId();
     log.info("Starting resolution stage campaignId={}", campaignId);
     List<ResolvedEntity> results = new ArrayList<>();
 
-    results.addAll(resolveAll(extraction.actors(), "actor", campaignId));
-    results.addAll(resolveAll(extraction.spaces(), "space", campaignId));
+    results.addAll(resolveAll(extraction.actors(), "actor", session));
+    results.addAll(resolveAll(extraction.spaces(), "space", session));
     results.addAll(
         resolveAll(
             extraction.events().stream().map(ExtractedEvent::toMention).toList(),
             "event",
-            campaignId));
+            session));
     results.addAll(
         resolveAll(
             extraction.relations().stream().map(ExtractedRelation::toMention).toList(),
             "relation",
-            campaignId));
+            session));
 
     log.info("Resolution complete campaignId={} resolved={}", campaignId, results.size());
     return results;
   }
 
   private List<ResolvedEntity> resolveAll(
-      List<ExtractedMention> mentions, String entityType, UUID campaignId) {
+      List<ExtractedMention> mentions, String entityType, Session session) {
     List<ResolvedEntity> results = new ArrayList<>(mentions.size());
     for (ExtractedMention mention : mentions) {
-      results.add(resolveOne(mention, entityType, campaignId));
+      results.add(resolveOne(mention, entityType, session));
     }
     return results;
   }
 
-  private ResolvedEntity resolveOne(ExtractedMention mention, String entityType, UUID campaignId) {
+  private ResolvedEntity resolveOne(ExtractedMention mention, String entityType, Session session) {
     String mentionContent = mention.name() + " " + mention.description();
-    float[] vector = embeddingPort.embed(mentionContent);
+    float[] vector = embeddingPort.embed(mentionContent, session);
     List<SimilarityResult> candidates =
-        entitySimilaritySearchPort.search(vector, campaignId, entityType, topN);
+        entitySimilaritySearchPort.search(vector, session.campaignId(), entityType, topN);
 
     double maxSimilarity =
         candidates.stream().mapToDouble(SimilarityResult::similarity).max().orElse(0.0);
@@ -118,7 +120,8 @@ public class EntityResolutionService {
                         r.versionNumber()))
             .toList();
 
-    List<ResolvedEntity> portResults = entityResolutionPort.resolve(List.of(mention), contexts);
+    List<ResolvedEntity> portResults =
+        entityResolutionPort.resolve(List.of(mention), contexts, session);
     return portResults.get(0);
   }
 }

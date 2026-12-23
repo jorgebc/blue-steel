@@ -43,7 +43,8 @@ interface SessionJpaRepository extends JpaRepository<SessionJpaEntity, UUID> {
           "UPDATE sessions SET status='processing', updated_at=now() "
               + "WHERE id=:sessionId AND status='processing' AND attempt_id=:attemptId",
       nativeQuery = true)
-  int saveProcessingAttempt(@Param("sessionId") UUID sessionId, @Param("attemptId") UUID attemptId);
+  int heartbeatProcessingAttempt(
+      @Param("sessionId") UUID sessionId, @Param("attemptId") UUID attemptId);
 
   @Modifying
   @Query(

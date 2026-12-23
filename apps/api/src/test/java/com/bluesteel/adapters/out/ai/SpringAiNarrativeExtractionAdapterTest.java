@@ -2,6 +2,7 @@ package com.bluesteel.adapters.out.ai;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
@@ -10,9 +11,14 @@ import static org.mockito.Mockito.when;
 import com.bluesteel.application.model.ingestion.ExtractedEvent;
 import com.bluesteel.application.model.ingestion.ExtractedMention;
 import com.bluesteel.application.model.ingestion.ExtractionResult;
+import com.bluesteel.application.port.out.session.SessionRepository;
 import com.bluesteel.config.LlmCostLogger;
+import com.bluesteel.domain.exception.StaleSessionAttemptException;
 import com.bluesteel.domain.exception.TokenBudgetExceededException;
+import com.bluesteel.domain.session.Session;
+import java.time.Instant;
 import java.util.List;
+import java.util.UUID;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -33,12 +39,21 @@ class SpringAiNarrativeExtractionAdapterTest {
 
   @Mock private ChatClient chatClient;
   @Mock private LlmCostLogger costLogger;
+  @Mock private SessionRepository sessionRepository;
 
   private SpringAiNarrativeExtractionAdapter adapter;
+  private Session session;
 
   @BeforeEach
   void setUp() {
-    adapter = new SpringAiNarrativeExtractionAdapter(chatClient, costLogger, 100);
+    session =
+        Session.create(UUID.randomUUID(), UUID.randomUUID(), UUID.randomUUID(), Instant.now());
+    session.claimInitialAttempt(UUID.randomUUID());
+    lenient()
+        .when(sessionRepository.heartbeatProcessingAttempt(session.id(), session.attemptId()))
+        .thenReturn(1);
+    adapter =
+        new SpringAiNarrativeExtractionAdapter(chatClient, costLogger, sessionRepository, 100);
   }
 
   @Test
@@ -48,7 +63,7 @@ class SpringAiNarrativeExtractionAdapterTest {
     // With maxContextTokens=100, need > 400 chars to exceed. Use a 1000-char input.
     String oversizedInput = "x".repeat(401);
 
-    assertThatThrownBy(() -> adapter.extract(oversizedInput, "en"))
+    assertThatThrownBy(() -> adapter.extract(oversizedInput, "en", session))
         .isInstanceOf(TokenBudgetExceededException.class)
         .hasMessageContaining("tokens");
 
@@ -86,7 +101,7 @@ class SpringAiNarrativeExtractionAdapterTest {
     when(requestSpec.call()).thenReturn(callSpec);
     when(callSpec.responseEntity(ExtractionResult.class)).thenReturn(responseEntity);
 
-    ExtractionResult result = adapter.extract(rawSummaryText, "en");
+    ExtractionResult result = adapter.extract(rawSummaryText, "en", session);
 
     assertThat(result).isEqualTo(expected);
 
@@ -131,7 +146,7 @@ class SpringAiNarrativeExtractionAdapterTest {
     when(requestSpec.call()).thenReturn(callSpec);
     when(callSpec.responseEntity(ExtractionResult.class)).thenReturn(responseEntity);
 
-    adapter.extract(injection, "en");
+    adapter.extract(injection, "en", session);
 
     ArgumentCaptor<String> systemCaptor = ArgumentCaptor.forClass(String.class);
     ArgumentCaptor<String> userCaptor = ArgumentCaptor.forClass(String.class);
@@ -158,7 +173,7 @@ class SpringAiNarrativeExtractionAdapterTest {
     when(requestSpec.call()).thenReturn(callSpec);
     when(callSpec.responseEntity(ExtractionResult.class)).thenReturn(responseEntity);
 
-    adapter.extract("A short summary.", "en");
+    adapter.extract("A short summary.", "en", session);
 
     ArgumentCaptor<String> systemCaptor = ArgumentCaptor.forClass(String.class);
     verify(requestSpec).system(systemCaptor.capture());
@@ -181,13 +196,25 @@ class SpringAiNarrativeExtractionAdapterTest {
     when(requestSpec.call()).thenReturn(callSpec);
     when(callSpec.responseEntity(ExtractionResult.class)).thenReturn(responseEntity);
 
-    adapter.extract("A short summary.", "es");
-    adapter.extract("A short summary.", "en");
+    adapter.extract("A short summary.", "es", session);
+    adapter.extract("A short summary.", "en", session);
 
     ArgumentCaptor<String> systemCaptor = ArgumentCaptor.forClass(String.class);
     verify(requestSpec, org.mockito.Mockito.times(2)).system(systemCaptor.capture());
 
     assertThat(systemCaptor.getAllValues().get(0)).contains("in Spanish.");
     assertThat(systemCaptor.getAllValues().get(1)).contains("in English.");
+  }
+
+  @Test
+  @DisplayName("should not call the chat provider when the attempt heartbeat is fenced")
+  void extract_staleAttempt_doesNotCallProvider() {
+    when(sessionRepository.heartbeatProcessingAttempt(session.id(), session.attemptId()))
+        .thenReturn(0);
+
+    assertThatThrownBy(() -> adapter.extract("A short summary.", "en", session))
+        .isInstanceOf(StaleSessionAttemptException.class);
+
+    verify(chatClient, never()).prompt();
   }
 }

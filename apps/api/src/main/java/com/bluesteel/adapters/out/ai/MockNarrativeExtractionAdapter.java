@@ -5,6 +5,7 @@ import com.bluesteel.application.model.ingestion.ExtractedMention;
 import com.bluesteel.application.model.ingestion.ExtractedRelation;
 import com.bluesteel.application.model.ingestion.ExtractionResult;
 import com.bluesteel.application.port.out.ingestion.NarrativeExtractionPort;
+import com.bluesteel.domain.session.Session;
 import java.util.List;
 import org.springframework.context.annotation.Profile;
 import org.springframework.stereotype.Component;
@@ -18,7 +19,7 @@ import org.springframework.stereotype.Component;
 public class MockNarrativeExtractionAdapter implements NarrativeExtractionPort {
 
   @Override
-  public ExtractionResult extract(String rawSummaryText, String contentLanguage) {
+  public ExtractionResult extract(String rawSummaryText, String contentLanguage, Session session) {
     if ("es".equalsIgnoreCase(contentLanguage)) {
       return new ExtractionResult(
           "El grupo se encontró con Mira y se adentró en Thornwick.",

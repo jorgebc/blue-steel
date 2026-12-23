@@ -2,6 +2,7 @@ package com.bluesteel.adapters.out.ai;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
@@ -12,9 +13,14 @@ import com.bluesteel.application.model.ingestion.ConflictWarning;
 import com.bluesteel.application.model.ingestion.EntityContext;
 import com.bluesteel.application.model.ingestion.ExtractedMention;
 import com.bluesteel.application.model.ingestion.ExtractionResult;
+import com.bluesteel.application.port.out.session.SessionRepository;
 import com.bluesteel.config.LlmCostLogger;
+import com.bluesteel.domain.exception.StaleSessionAttemptException;
 import com.bluesteel.domain.exception.TokenBudgetExceededException;
+import com.bluesteel.domain.session.Session;
+import java.time.Instant;
 import java.util.List;
+import java.util.UUID;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -35,12 +41,20 @@ class SpringAiConflictDetectionAdapterTest {
 
   @Mock private ChatClient chatClient;
   @Mock private LlmCostLogger costLogger;
+  @Mock private SessionRepository sessionRepository;
 
   private SpringAiConflictDetectionAdapter adapter;
+  private Session session;
 
   @BeforeEach
   void setUp() {
-    adapter = new SpringAiConflictDetectionAdapter(chatClient, costLogger, 100);
+    session =
+        Session.create(UUID.randomUUID(), UUID.randomUUID(), UUID.randomUUID(), Instant.now());
+    session.claimInitialAttempt(UUID.randomUUID());
+    lenient()
+        .when(sessionRepository.heartbeatProcessingAttempt(session.id(), session.attemptId()))
+        .thenReturn(1);
+    adapter = new SpringAiConflictDetectionAdapter(chatClient, costLogger, sessionRepository, 100);
   }
 
   @Test
@@ -52,7 +66,7 @@ class SpringAiConflictDetectionAdapterTest {
     ExtractionResult extraction =
         new ExtractionResult("Header.", List.of(bigMention), List.of(), List.of(), List.of());
 
-    assertThatThrownBy(() -> adapter.detect(extraction, List.of(), "en"))
+    assertThatThrownBy(() -> adapter.detect(extraction, List.of(), "en", session))
         .isInstanceOf(TokenBudgetExceededException.class)
         .hasMessageContaining("tokens");
 
@@ -103,7 +117,7 @@ class SpringAiConflictDetectionAdapterTest {
     when(requestSpec.call()).thenReturn(callSpec);
     when(callSpec.responseEntity(ConflictDetectionResponse.class)).thenReturn(responseEntity);
 
-    adapter.detect(extraction, List.of(ctx), "en");
+    adapter.detect(extraction, List.of(ctx), "en", session);
 
     ArgumentCaptor<String> userCaptor = ArgumentCaptor.forClass(String.class);
     verify(requestSpec).user(userCaptor.capture());
@@ -132,7 +146,7 @@ class SpringAiConflictDetectionAdapterTest {
     when(requestSpec.call()).thenReturn(callSpec);
     when(callSpec.responseEntity(ConflictDetectionResponse.class)).thenReturn(responseEntity);
 
-    adapter.detect(extraction, List.of(), "en");
+    adapter.detect(extraction, List.of(), "en", session);
 
     ArgumentCaptor<String> systemCaptor = ArgumentCaptor.forClass(String.class);
     ArgumentCaptor<String> userCaptor = ArgumentCaptor.forClass(String.class);
@@ -160,8 +174,8 @@ class SpringAiConflictDetectionAdapterTest {
     when(requestSpec.call()).thenReturn(callSpec);
     when(callSpec.responseEntity(ConflictDetectionResponse.class)).thenReturn(responseEntity);
 
-    adapter.detect(extraction, List.of(), "es");
-    adapter.detect(extraction, List.of(), "en");
+    adapter.detect(extraction, List.of(), "es", session);
+    adapter.detect(extraction, List.of(), "en", session);
 
     ArgumentCaptor<String> systemCaptor = ArgumentCaptor.forClass(String.class);
     verify(requestSpec, org.mockito.Mockito.times(2)).system(systemCaptor.capture());
@@ -187,7 +201,7 @@ class SpringAiConflictDetectionAdapterTest {
     when(requestSpec.call()).thenReturn(callSpec);
     when(callSpec.responseEntity(ConflictDetectionResponse.class)).thenReturn(responseEntity);
 
-    adapter.detect(extraction, List.of(), "en");
+    adapter.detect(extraction, List.of(), "en", session);
 
     ArgumentCaptor<String> systemCaptor = ArgumentCaptor.forClass(String.class);
     verify(requestSpec).system(systemCaptor.capture());
@@ -212,6 +226,24 @@ class SpringAiConflictDetectionAdapterTest {
     when(requestSpec.call()).thenReturn(callSpec);
     when(callSpec.responseEntity(ConflictDetectionResponse.class)).thenReturn(responseEntity);
 
-    return adapter.detect(extraction, context, "en");
+    return adapter.detect(extraction, context, "en", session);
+  }
+
+  @Test
+  @DisplayName("should not call the chat provider when the attempt heartbeat is fenced")
+  void detect_staleAttempt_doesNotCallProvider() {
+    when(sessionRepository.heartbeatProcessingAttempt(session.id(), session.attemptId()))
+        .thenReturn(0);
+
+    assertThatThrownBy(
+            () ->
+                adapter.detect(
+                    new ExtractionResult("Header.", List.of(), List.of(), List.of(), List.of()),
+                    List.of(),
+                    "en",
+                    session))
+        .isInstanceOf(StaleSessionAttemptException.class);
+
+    verify(chatClient, never()).prompt();
   }
 }

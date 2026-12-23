@@ -1,6 +1,8 @@
 package com.bluesteel.adapters.out.ai;
 
 import com.bluesteel.application.port.out.embedding.EmbeddingPort;
+import com.bluesteel.application.port.out.session.SessionRepository;
+import com.bluesteel.domain.session.Session;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.ai.embedding.EmbeddingModel;
@@ -20,9 +22,12 @@ public class SpringAiEmbeddingAdapter implements EmbeddingPort {
   private static final Logger log = LoggerFactory.getLogger(SpringAiEmbeddingAdapter.class);
 
   private final EmbeddingModel embeddingModel;
+  private final SessionRepository sessionRepository;
 
-  public SpringAiEmbeddingAdapter(EmbeddingModel embeddingModel) {
+  public SpringAiEmbeddingAdapter(
+      EmbeddingModel embeddingModel, SessionRepository sessionRepository) {
     this.embeddingModel = embeddingModel;
+    this.sessionRepository = sessionRepository;
   }
 
   @Override
@@ -30,8 +35,17 @@ public class SpringAiEmbeddingAdapter implements EmbeddingPort {
     try {
       return GeminiQuotaExceptionMapper.execute(() -> embeddingModel.embed(content));
     } catch (Exception e) {
-      log.error("Embedding generation failed for content length={}", content.length(), e);
+      log.error(
+          "Embedding generation failed content_length={} exception_type={}",
+          content.length(),
+          e.getClass().getName());
       throw e;
     }
+  }
+
+  @Override
+  public float[] embed(String content, Session session) {
+    SessionAttemptHeartbeat.beforeProviderCall(sessionRepository, session);
+    return embed(content);
   }
 }

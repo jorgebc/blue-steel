@@ -4,8 +4,10 @@ import com.bluesteel.application.model.ingestion.ConflictWarning;
 import com.bluesteel.application.model.ingestion.EntityContext;
 import com.bluesteel.application.model.ingestion.ExtractionResult;
 import com.bluesteel.application.port.out.ingestion.ConflictDetectionPort;
+import com.bluesteel.application.port.out.session.SessionRepository;
 import com.bluesteel.config.LlmCostLogger;
 import com.bluesteel.domain.exception.TokenBudgetExceededException;
+import com.bluesteel.domain.session.Session;
 import java.time.Instant;
 import java.util.List;
 import org.springframework.ai.chat.client.ChatClient;
@@ -61,19 +63,25 @@ public class SpringAiConflictDetectionAdapter implements ConflictDetectionPort {
   private final ChatClient chatClient;
   private final LlmCostLogger costLogger;
   private final int maxContextTokens;
+  private final SessionRepository sessionRepository;
 
   public SpringAiConflictDetectionAdapter(
       ChatClient chatClient,
       LlmCostLogger costLogger,
+      SessionRepository sessionRepository,
       @Value("${blue-steel.llm.conflict-max-tokens}") int maxContextTokens) {
     this.chatClient = chatClient;
     this.costLogger = costLogger;
+    this.sessionRepository = sessionRepository;
     this.maxContextTokens = maxContextTokens;
   }
 
   @Override
   public List<ConflictWarning> detect(
-      ExtractionResult extraction, List<EntityContext> relevantContext, String contentLanguage) {
+      ExtractionResult extraction,
+      List<EntityContext> relevantContext,
+      String contentLanguage,
+      Session session) {
     String userPrompt = buildUserPrompt(extraction, relevantContext);
     int estimated = TokenEstimator.estimate(userPrompt);
     if (estimated > maxContextTokens) {
@@ -87,6 +95,7 @@ public class SpringAiConflictDetectionAdapter implements ConflictDetectionPort {
             + "\nWrite every conflict description in "
             + PromptLanguage.displayName(contentLanguage)
             + ".";
+    SessionAttemptHeartbeat.beforeProviderCall(sessionRepository, session);
     ResponseEntity<ChatResponse, ConflictDetectionResponse> responseEntity =
         GeminiQuotaExceptionMapper.execute(
             () ->

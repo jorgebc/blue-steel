@@ -3,6 +3,7 @@ package com.bluesteel.application.port.out.ingestion;
 import com.bluesteel.application.model.ingestion.EntityContext;
 import com.bluesteel.application.model.ingestion.ExtractedMention;
 import com.bluesteel.application.model.ingestion.ResolvedEntity;
+import com.bluesteel.domain.session.Session;
 import java.util.List;
 
 /**
@@ -12,5 +13,5 @@ import java.util.List;
 public interface EntityResolutionPort {
 
   List<ResolvedEntity> resolve(
-      List<ExtractedMention> mentions, List<EntityContext> candidateContext);
+      List<ExtractedMention> mentions, List<EntityContext> candidateContext, Session session);
 }

@@ -2,6 +2,7 @@ package com.bluesteel.adapters.out.ai;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
@@ -12,8 +13,12 @@ import com.bluesteel.application.model.ingestion.EntityContext;
 import com.bluesteel.application.model.ingestion.ExtractedMention;
 import com.bluesteel.application.model.ingestion.ResolutionOutcome;
 import com.bluesteel.application.model.ingestion.ResolvedEntity;
+import com.bluesteel.application.port.out.session.SessionRepository;
 import com.bluesteel.config.LlmCostLogger;
+import com.bluesteel.domain.exception.StaleSessionAttemptException;
 import com.bluesteel.domain.exception.TokenBudgetExceededException;
+import com.bluesteel.domain.session.Session;
+import java.time.Instant;
 import java.util.List;
 import java.util.UUID;
 import org.junit.jupiter.api.BeforeEach;
@@ -36,15 +41,23 @@ class SpringAiEntityResolutionAdapterTest {
 
   @Mock private ChatClient chatClient;
   @Mock private LlmCostLogger costLogger;
+  @Mock private SessionRepository sessionRepository;
 
   private static final UUID EXISTING_ENTITY_ID =
       UUID.fromString("00000000-0000-0000-0000-000000000042");
 
   private SpringAiEntityResolutionAdapter adapter;
+  private Session session;
 
   @BeforeEach
   void setUp() {
-    adapter = new SpringAiEntityResolutionAdapter(chatClient, costLogger, 100);
+    session =
+        Session.create(UUID.randomUUID(), UUID.randomUUID(), UUID.randomUUID(), Instant.now());
+    session.claimInitialAttempt(UUID.randomUUID());
+    lenient()
+        .when(sessionRepository.heartbeatProcessingAttempt(session.id(), session.attemptId()))
+        .thenReturn(1);
+    adapter = new SpringAiEntityResolutionAdapter(chatClient, costLogger, sessionRepository, 100);
   }
 
   @Test
@@ -55,7 +68,7 @@ class SpringAiEntityResolutionAdapterTest {
     String longDescription = "x".repeat(401);
     ExtractedMention bigMention = new ExtractedMention("A", longDescription, "raw");
 
-    assertThatThrownBy(() -> adapter.resolve(List.of(bigMention), List.of()))
+    assertThatThrownBy(() -> adapter.resolve(List.of(bigMention), List.of(), session))
         .isInstanceOf(TokenBudgetExceededException.class)
         .hasMessageContaining("tokens");
 
@@ -136,7 +149,7 @@ class SpringAiEntityResolutionAdapterTest {
     when(requestSpec.call()).thenReturn(callSpec);
     when(callSpec.responseEntity(EntityResolutionDecision.class)).thenReturn(responseEntity);
 
-    adapter.resolve(List.of(mention), List.of(candidate));
+    adapter.resolve(List.of(mention), List.of(candidate), session);
 
     ArgumentCaptor<String> userCaptor = ArgumentCaptor.forClass(String.class);
     verify(requestSpec).user(userCaptor.capture());
@@ -163,7 +176,7 @@ class SpringAiEntityResolutionAdapterTest {
     when(requestSpec.call()).thenReturn(callSpec);
     when(callSpec.responseEntity(EntityResolutionDecision.class)).thenReturn(responseEntity);
 
-    adapter.resolve(List.of(mention), List.of());
+    adapter.resolve(List.of(mention), List.of(), session);
 
     ArgumentCaptor<String> systemCaptor = ArgumentCaptor.forClass(String.class);
     ArgumentCaptor<String> userCaptor = ArgumentCaptor.forClass(String.class);
@@ -189,7 +202,7 @@ class SpringAiEntityResolutionAdapterTest {
     when(requestSpec.call()).thenReturn(callSpec);
     when(callSpec.responseEntity(EntityResolutionDecision.class)).thenReturn(responseEntity);
 
-    adapter.resolve(List.of(mention), List.of());
+    adapter.resolve(List.of(mention), List.of(), session);
 
     ArgumentCaptor<String> systemCaptor = ArgumentCaptor.forClass(String.class);
     verify(requestSpec).system(systemCaptor.capture());
@@ -212,6 +225,21 @@ class SpringAiEntityResolutionAdapterTest {
     when(requestSpec.call()).thenReturn(callSpec);
     when(callSpec.responseEntity(EntityResolutionDecision.class)).thenReturn(responseEntity);
 
-    return adapter.resolve(List.of(mention), candidates);
+    return adapter.resolve(List.of(mention), candidates, session);
+  }
+
+  @Test
+  @DisplayName("should not call the chat provider when the attempt heartbeat is fenced")
+  void resolve_staleAttempt_doesNotCallProvider() {
+    when(sessionRepository.heartbeatProcessingAttempt(session.id(), session.attemptId()))
+        .thenReturn(0);
+
+    assertThatThrownBy(
+            () ->
+                adapter.resolve(
+                    List.of(new ExtractedMention("Mira", "A scout", "Mira")), List.of(), session))
+        .isInstanceOf(StaleSessionAttemptException.class);
+
+    verify(chatClient, never()).prompt();
   }
 }

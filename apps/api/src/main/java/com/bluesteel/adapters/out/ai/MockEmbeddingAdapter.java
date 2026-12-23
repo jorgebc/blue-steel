@@ -1,6 +1,7 @@
 package com.bluesteel.adapters.out.ai;
 
 import com.bluesteel.application.port.out.embedding.EmbeddingPort;
+import com.bluesteel.domain.session.Session;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Profile;
 import org.springframework.stereotype.Component;
@@ -30,5 +31,10 @@ public class MockEmbeddingAdapter implements EmbeddingPort {
     float[] vector = new float[dimension];
     vector[0] = 1.0f;
     return vector;
+  }
+
+  @Override
+  public float[] embed(String content, Session session) {
+    return embed(content);
   }
 }

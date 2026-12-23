@@ -1,6 +1,7 @@
 package com.bluesteel.application.port.out.ingestion;
 
 import com.bluesteel.application.model.ingestion.ExtractionResult;
+import com.bluesteel.domain.session.Session;
 
 /**
  * Driven port: extracts structured entity candidates from raw session text via an LLM call.
@@ -20,5 +21,5 @@ import com.bluesteel.application.model.ingestion.ExtractionResult;
  */
 public interface NarrativeExtractionPort {
 
-  ExtractionResult extract(String rawSummaryText, String contentLanguage);
+  ExtractionResult extract(String rawSummaryText, String contentLanguage, Session session);
 }

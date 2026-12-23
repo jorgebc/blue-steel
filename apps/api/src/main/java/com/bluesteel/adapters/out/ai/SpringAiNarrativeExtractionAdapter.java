@@ -2,8 +2,10 @@ package com.bluesteel.adapters.out.ai;
 
 import com.bluesteel.application.model.ingestion.ExtractionResult;
 import com.bluesteel.application.port.out.ingestion.NarrativeExtractionPort;
+import com.bluesteel.application.port.out.session.SessionRepository;
 import com.bluesteel.config.LlmCostLogger;
 import com.bluesteel.domain.exception.TokenBudgetExceededException;
+import com.bluesteel.domain.session.Session;
 import java.time.Instant;
 import org.springframework.ai.chat.client.ChatClient;
 import org.springframework.ai.chat.client.ResponseEntity;
@@ -66,18 +68,21 @@ public class SpringAiNarrativeExtractionAdapter implements NarrativeExtractionPo
   private final ChatClient chatClient;
   private final LlmCostLogger costLogger;
   private final int maxContextTokens;
+  private final SessionRepository sessionRepository;
 
   public SpringAiNarrativeExtractionAdapter(
       ChatClient chatClient,
       LlmCostLogger costLogger,
+      SessionRepository sessionRepository,
       @Value("${blue-steel.llm.extraction-max-tokens}") int maxContextTokens) {
     this.chatClient = chatClient;
     this.costLogger = costLogger;
+    this.sessionRepository = sessionRepository;
     this.maxContextTokens = maxContextTokens;
   }
 
   @Override
-  public ExtractionResult extract(String rawSummaryText, String contentLanguage) {
+  public ExtractionResult extract(String rawSummaryText, String contentLanguage, Session session) {
     int estimated = TokenEstimator.estimate(rawSummaryText);
     if (estimated > maxContextTokens) {
       throw new TokenBudgetExceededException(estimated, maxContextTokens);
@@ -91,6 +96,7 @@ public class SpringAiNarrativeExtractionAdapter implements NarrativeExtractionPo
             + PromptLanguage.displayName(contentLanguage)
             + ".";
     String userMessage = "<session_summary>\n" + rawSummaryText + "\n</session_summary>";
+    SessionAttemptHeartbeat.beforeProviderCall(sessionRepository, session);
     ResponseEntity<ChatResponse, ExtractionResult> responseEntity =
         GeminiQuotaExceptionMapper.execute(
             () ->

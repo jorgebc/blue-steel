@@ -33,6 +33,7 @@ import org.springframework.jdbc.core.JdbcTemplate;
 class SessionPersistenceAdapterIT extends TestcontainersPostgresBaseIT {
 
   @Autowired private SessionPersistenceAdapter adapter;
+  @Autowired private SessionRecoveryAdapter recoveryAdapter;
   @Autowired private UserPersistenceAdapter userAdapter;
   @Autowired private CampaignPersistenceAdapter campaignAdapter;
   @Autowired private JdbcTemplate jdbcTemplate;
@@ -79,6 +80,24 @@ class SessionPersistenceAdapterIT extends TestcontainersPostgresBaseIT {
     assertThat(found.get().status()).isEqualTo(SessionStatus.PENDING);
     assertThat(found.get().failureReason()).isNull();
     assertThat(found.get().diffPayload()).isNull();
+  }
+
+  @Test
+  @DisplayName("should commit a heartbeat that prevents recovery of an active attempt")
+  void heartbeatProcessingAttempt_recentHeartbeatIsNotRecovered() {
+    UUID sessionId = UUID.randomUUID();
+    UUID attemptId = UUID.randomUUID();
+    adapter.save(Session.create(sessionId, campaignId, ownerId, Instant.now()));
+    assertThat(adapter.claimInitialAttempt(sessionId, attemptId)).isEqualTo(1);
+    jdbcTemplate.update(
+        "UPDATE sessions SET updated_at = now() - interval '11 minutes' WHERE id = ?", sessionId);
+
+    assertThat(adapter.heartbeatProcessingAttempt(sessionId, attemptId)).isEqualTo(1);
+    assertThat(recoveryAdapter.recoverTimedOutSessions(10)).isZero();
+    assertThat(adapter.findById(sessionId))
+        .get()
+        .extracting(Session::status)
+        .isEqualTo(SessionStatus.PROCESSING);
   }
 
   @Test
