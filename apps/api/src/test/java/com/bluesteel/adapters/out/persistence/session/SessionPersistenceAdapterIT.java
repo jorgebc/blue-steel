@@ -386,6 +386,35 @@ class SessionPersistenceAdapterIT extends TestcontainersPostgresBaseIT {
   }
 
   @Test
+  @DisplayName("should allow the third manual retry as the fourth total attempt")
+  void thirdManualRetry_claimsFourthAttempt() {
+    UUID currentAttemptId = UUID.randomUUID();
+    UUID nextAttemptId = UUID.randomUUID();
+    Session failed =
+        Session.reconstitute(
+            UUID.randomUUID(),
+            campaignId,
+            ownerId,
+            SessionStatus.FAILED,
+            null,
+            "PIPELINE_TIMEOUT",
+            null,
+            null,
+            Instant.now(),
+            Instant.now(),
+            3,
+            currentAttemptId,
+            "RECOVERY");
+    adapter.save(failed);
+
+    assertThat(
+            adapter.claimRetryAttempt(
+                failed.id(), campaignId, currentAttemptId, 3, "PIPELINE_TIMEOUT", nextAttemptId))
+        .isEqualTo(1);
+    assertThat(adapter.findById(failed.id()).orElseThrow().attemptCount()).isEqualTo(4);
+  }
+
+  @Test
   @DisplayName(
       "should delete a failed session and its narrative when no protected references exist")
   void deleteFailedSession_noReferences_removesSessionAndNarrative() {

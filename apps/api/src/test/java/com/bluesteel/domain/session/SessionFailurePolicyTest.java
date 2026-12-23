@@ -18,11 +18,12 @@ class SessionFailurePolicyTest {
   }
 
   @Test
-  @DisplayName("should reject known permanent failures and attempts at the cap")
+  @DisplayName("should reject known permanent failures and retry after three manual retries")
   void isRetryable_permanentOrAtCap_returnsFalse() {
     assertThat(SessionFailurePolicy.isRetryable("INVALID_INPUT", 1)).isFalse();
     assertThat(SessionFailurePolicy.isRetryable("CONFIGURATION_ERROR", 1)).isFalse();
-    assertThat(SessionFailurePolicy.isRetryable("PIPELINE_TIMEOUT", 3)).isFalse();
+    assertThat(SessionFailurePolicy.isRetryable("PIPELINE_TIMEOUT", 3)).isTrue();
+    assertThat(SessionFailurePolicy.isRetryable("PIPELINE_TIMEOUT", 4)).isFalse();
   }
 
   @Test

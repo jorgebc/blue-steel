@@ -5,7 +5,7 @@ import java.util.Set;
 /** Defines safe failure codes and bounded manual retry eligibility for ingestion attempts. */
 public final class SessionFailurePolicy {
 
-  public static final int MAX_ATTEMPTS = 3;
+  public static final int MAX_ATTEMPTS = 4;
 
   private static final Set<String> NON_RETRYABLE_CODES =
       Set.of("INVALID_INPUT", "CONFIGURATION_ERROR");
