@@ -16,6 +16,7 @@ import com.bluesteel.application.port.out.session.SessionRepository;
 import com.bluesteel.application.service.session.SubmitSessionService;
 import com.bluesteel.domain.campaign.CampaignRole;
 import com.bluesteel.domain.exception.ActiveSessionExistsException;
+import com.bluesteel.domain.exception.SessionSubmissionQuotaExceededException;
 import com.bluesteel.domain.exception.SummaryTooLargeException;
 import com.bluesteel.domain.exception.UnauthorizedException;
 import com.bluesteel.domain.session.NarrativeBlock;
@@ -47,6 +48,7 @@ class SubmitSessionServiceTest {
   private static final UUID CALLER_ID = UUID.randomUUID();
   private static final UUID CAMPAIGN_ID = UUID.randomUUID();
   private static final int MAX_TOKENS = 100;
+  private static final int DAILY_LIMIT = 10;
   private static final String VALID_SUMMARY = "A".repeat(100); // ~25 estimated tokens
 
   @BeforeEach
@@ -57,7 +59,8 @@ class SubmitSessionServiceTest {
             sessionRepository,
             narrativeBlockRepository,
             eventPublisher,
-            MAX_TOKENS);
+            MAX_TOKENS,
+            DAILY_LIMIT);
   }
 
   @Test
@@ -132,6 +135,7 @@ class SubmitSessionServiceTest {
     when(membershipPort.resolveRole(CAMPAIGN_ID, CALLER_ID))
         .thenReturn(Optional.of(CampaignRole.GM));
     when(sessionRepository.findActiveByCampaignId(CAMPAIGN_ID)).thenReturn(Optional.empty());
+    when(sessionRepository.claimDailySubmissionQuota(CALLER_ID, DAILY_LIMIT)).thenReturn(1);
 
     SubmitSessionResult result =
         sut.submit(new SubmitSessionCommand(CALLER_ID, CAMPAIGN_ID, VALID_SUMMARY));
@@ -158,11 +162,12 @@ class SubmitSessionServiceTest {
   }
 
   @Test
-  @DisplayName("should accept submission from EDITOR role")
-  void submit_editorRole_savesAndPublishesEvent() {
+  @DisplayName("should accept submission when the quota claim returns its current count")
+  void submit_quotaClaimReturnsCount_savesAndPublishesEvent() {
     when(membershipPort.resolveRole(CAMPAIGN_ID, CALLER_ID))
         .thenReturn(Optional.of(CampaignRole.EDITOR));
     when(sessionRepository.findActiveByCampaignId(CAMPAIGN_ID)).thenReturn(Optional.empty());
+    when(sessionRepository.claimDailySubmissionQuota(CALLER_ID, DAILY_LIMIT)).thenReturn(2);
 
     SubmitSessionResult result =
         sut.submit(new SubmitSessionCommand(CALLER_ID, CAMPAIGN_ID, VALID_SUMMARY));
@@ -171,5 +176,27 @@ class SubmitSessionServiceTest {
     verify(sessionRepository).save(any(Session.class));
     verify(narrativeBlockRepository).save(any(NarrativeBlock.class));
     verify(eventPublisher).publishEvent(any(SessionSubmittedEvent.class));
+  }
+
+  @Test
+  @DisplayName("should reject the eleventh daily submission without creating a session")
+  void submit_dailyQuotaExhausted_throws429ExceptionBeforeSaving() {
+    when(membershipPort.resolveRole(CAMPAIGN_ID, CALLER_ID))
+        .thenReturn(Optional.of(CampaignRole.GM));
+    when(sessionRepository.findActiveByCampaignId(CAMPAIGN_ID)).thenReturn(Optional.empty());
+    when(sessionRepository.claimDailySubmissionQuota(CALLER_ID, DAILY_LIMIT)).thenReturn(0);
+
+    assertThatThrownBy(
+            () -> sut.submit(new SubmitSessionCommand(CALLER_ID, CAMPAIGN_ID, VALID_SUMMARY)))
+        .isInstanceOf(SessionSubmissionQuotaExceededException.class)
+        .satisfies(
+            exception ->
+                assertThat(
+                        ((SessionSubmissionQuotaExceededException) exception).retryAfterSeconds())
+                    .isPositive());
+
+    verify(sessionRepository, never()).save(any(Session.class));
+    verify(narrativeBlockRepository, never()).save(any(NarrativeBlock.class));
+    verify(eventPublisher, never()).publishEvent(any(SessionSubmittedEvent.class));
   }
 }

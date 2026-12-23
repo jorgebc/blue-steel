@@ -12,6 +12,11 @@ public interface SessionRepository {
   /** Persists a new or updated session. */
   void save(Session session);
 
+  /**
+   * Atomically consumes a daily slot, returning the new count or zero when the limit is reached.
+   */
+  int claimDailySubmissionQuota(UUID ownerId, int dailyLimit);
+
   /** Atomically claims PENDING as one initial attempt. */
   int claimInitialAttempt(UUID sessionId, UUID attemptId);
 

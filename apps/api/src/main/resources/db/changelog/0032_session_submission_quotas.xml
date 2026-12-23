@@ -1,0 +1,39 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<databaseChangeLog
+    xmlns="http://www.liquibase.org/xml/ns/dbchangelog"
+    xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+    xsi:schemaLocation="http://www.liquibase.org/xml/ns/dbchangelog
+                        http://www.liquibase.org/xml/ns/dbchangelog/dbchangelog-latest.xsd">
+
+  <changeSet id="0032-session-submission-quotas" author="jorge">
+    <createTable tableName="session_submission_quotas">
+      <column name="user_id" type="UUID">
+        <constraints primaryKey="true" nullable="false" foreignKeyName="fk_session_submission_quotas_user"
+                     references="users(id)"/>
+      </column>
+      <column name="quota_date" type="DATE">
+        <constraints nullable="false"/>
+      </column>
+      <column name="accepted_count" type="INTEGER">
+        <constraints nullable="false"/>
+      </column>
+      <column name="created_at" type="TIMESTAMP WITH TIME ZONE">
+        <constraints nullable="false"/>
+      </column>
+      <column name="updated_at" type="TIMESTAMP WITH TIME ZONE">
+        <constraints nullable="false"/>
+      </column>
+    </createTable>
+    <sql>
+      ALTER TABLE session_submission_quotas
+        ADD CONSTRAINT chk_session_submission_quotas_count CHECK (accepted_count &gt; 0);
+    </sql>
+    <rollback>
+      <sql>
+        ALTER TABLE session_submission_quotas
+          DROP CONSTRAINT IF EXISTS chk_session_submission_quotas_count;
+      </sql>
+      <dropTable tableName="session_submission_quotas"/>
+    </rollback>
+  </changeSet>
+</databaseChangeLog>

@@ -32,6 +32,7 @@ import com.bluesteel.domain.exception.SessionDeletePreconditionException;
 import com.bluesteel.domain.exception.SessionNotFoundException;
 import com.bluesteel.domain.exception.SessionRetryInProgressException;
 import com.bluesteel.domain.exception.SessionRetryPreconditionException;
+import com.bluesteel.domain.exception.SessionSubmissionQuotaExceededException;
 import com.bluesteel.domain.exception.SummaryTooLargeException;
 import com.bluesteel.domain.exception.TokenBudgetExceededException;
 import com.bluesteel.domain.exception.UnauthorizedException;
@@ -236,6 +237,15 @@ public class GlobalExceptionHandler {
     return ResponseEntity.status(HttpStatus.TOO_MANY_REQUESTS)
         .header("Retry-After", Long.toString(ex.retryAfterSeconds()))
         .body(ApiResponse.error(ApiError.of("AUTH_RATE_LIMITED", ex.getMessage())));
+  }
+
+  /** Caller has exhausted the per-user daily new-session quota. */
+  @ExceptionHandler(SessionSubmissionQuotaExceededException.class)
+  public ResponseEntity<ApiResponse<Void>> handleSessionSubmissionQuotaExceeded(
+      SessionSubmissionQuotaExceededException ex) {
+    return ResponseEntity.status(HttpStatus.TOO_MANY_REQUESTS)
+        .header("Retry-After", Long.toString(ex.retryAfterSeconds()))
+        .body(ApiResponse.error(ApiError.of("SESSION_DAILY_QUOTA_EXCEEDED", ex.getMessage())));
   }
 
   /** Daily LLM cost cap reached — Query Mode is temporarily unavailable (D-096). */

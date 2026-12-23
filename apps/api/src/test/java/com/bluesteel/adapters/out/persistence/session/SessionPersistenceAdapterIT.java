@@ -13,6 +13,7 @@ import com.bluesteel.domain.session.SessionStatus;
 import com.bluesteel.domain.user.User;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
+import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 import java.util.Map;
@@ -412,6 +413,61 @@ class SessionPersistenceAdapterIT extends TestcontainersPostgresBaseIT {
                 failed.id(), campaignId, currentAttemptId, 3, "PIPELINE_TIMEOUT", nextAttemptId))
         .isEqualTo(1);
     assertThat(adapter.findById(failed.id()).orElseThrow().attemptCount()).isEqualTo(4);
+  }
+
+  @Test
+  @DisplayName("should enforce the daily submission quota atomically under concurrent requests")
+  void dailySubmissionQuota_concurrentClaimsNeverExceedLimit() throws Exception {
+    int quotaLimit = 10;
+    int requestCount = 20;
+    CountDownLatch ready = new CountDownLatch(requestCount);
+    CountDownLatch start = new CountDownLatch(1);
+    ExecutorService executor = Executors.newFixedThreadPool(requestCount);
+    try {
+      List<Future<Integer>> claims = new ArrayList<>();
+      for (int i = 0; i < requestCount; i++) {
+        claims.add(
+            executor.submit(
+                () -> {
+                  ready.countDown();
+                  start.await();
+                  return adapter.claimDailySubmissionQuota(ownerId, quotaLimit);
+                }));
+      }
+
+      ready.await();
+      start.countDown();
+      long accepted = 0;
+      for (Future<Integer> claim : claims) {
+        if (claim.get() > 0) {
+          accepted++;
+        }
+      }
+
+      assertThat(accepted).isEqualTo(quotaLimit);
+      assertThat(
+              jdbcTemplate.queryForObject(
+                  "SELECT accepted_count FROM session_submission_quotas WHERE user_id = ?",
+                  Integer.class,
+                  ownerId))
+          .isEqualTo(quotaLimit);
+    } finally {
+      executor.shutdownNow();
+    }
+  }
+
+  @Test
+  @DisplayName("should not reset the daily quota when a failed session row is deleted")
+  void dailySubmissionQuota_failedSessionDeletionDoesNotRestoreSlot() {
+    assertThat(adapter.claimDailySubmissionQuota(ownerId, 1)).isEqualTo(1);
+
+    UUID attemptId = UUID.randomUUID();
+    Session failed = failedSession(attemptId);
+    adapter.save(failed);
+    assertThat(adapter.deleteFailedSession(failed.id(), campaignId, attemptId))
+        .isEqualTo(DeleteFailedSessionResult.DELETED);
+
+    assertThat(adapter.claimDailySubmissionQuota(ownerId, 1)).isZero();
   }
 
   @Test

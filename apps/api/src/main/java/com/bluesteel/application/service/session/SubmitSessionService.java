@@ -9,11 +9,14 @@ import com.bluesteel.application.port.out.session.NarrativeBlockRepository;
 import com.bluesteel.application.port.out.session.SessionRepository;
 import com.bluesteel.domain.campaign.CampaignRole;
 import com.bluesteel.domain.exception.ActiveSessionExistsException;
+import com.bluesteel.domain.exception.SessionSubmissionQuotaExceededException;
 import com.bluesteel.domain.exception.SummaryTooLargeException;
 import com.bluesteel.domain.exception.UnauthorizedException;
 import com.bluesteel.domain.session.NarrativeBlock;
 import com.bluesteel.domain.session.Session;
 import java.time.Instant;
+import java.time.LocalDate;
+import java.time.ZoneOffset;
 import java.util.UUID;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -34,18 +37,21 @@ public class SubmitSessionService implements SubmitSessionUseCase {
   private final NarrativeBlockRepository narrativeBlockRepository;
   private final ApplicationEventPublisher eventPublisher;
   private final int maxTokens;
+  private final int dailySessionLimit;
 
   public SubmitSessionService(
       CampaignMembershipPort membershipPort,
       SessionRepository sessionRepository,
       NarrativeBlockRepository narrativeBlockRepository,
       ApplicationEventPublisher eventPublisher,
-      @Value("${blue-steel.ingestion.max-tokens:8000}") int maxTokens) {
+      @Value("${blue-steel.ingestion.max-tokens:8000}") int maxTokens,
+      @Value("${blue-steel.ingestion.daily-session-limit:10}") int dailySessionLimit) {
     this.membershipPort = membershipPort;
     this.sessionRepository = sessionRepository;
     this.narrativeBlockRepository = narrativeBlockRepository;
     this.eventPublisher = eventPublisher;
     this.maxTokens = maxTokens;
+    this.dailySessionLimit = dailySessionLimit;
   }
 
   @Override
@@ -81,6 +87,11 @@ public class SubmitSessionService implements SubmitSessionUseCase {
               throw new ActiveSessionExistsException(existing.id());
             });
 
+    if (sessionRepository.claimDailySubmissionQuota(command.callerId(), dailySessionLimit) <= 0) {
+      long retryAfterSeconds = secondsUntilNextUtcDay();
+      throw new SessionSubmissionQuotaExceededException(dailySessionLimit, retryAfterSeconds);
+    }
+
     UUID sessionId = UUID.randomUUID();
     UUID blockId = UUID.randomUUID();
     Instant now = Instant.now();
@@ -103,5 +114,12 @@ public class SubmitSessionService implements SubmitSessionUseCase {
     log.info("Session submitted sessionId={} campaignId={}", sessionId, command.campaignId());
 
     return new SubmitSessionResult(sessionId, session.status());
+  }
+
+  private static long secondsUntilNextUtcDay() {
+    Instant now = Instant.now();
+    Instant nextDay =
+        LocalDate.now(ZoneOffset.UTC).plusDays(1).atStartOfDay(ZoneOffset.UTC).toInstant();
+    return Math.max(1, nextDay.getEpochSecond() - now.getEpochSecond());
   }
 }

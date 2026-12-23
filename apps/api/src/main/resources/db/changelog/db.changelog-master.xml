@@ -79,4 +79,7 @@
   <!-- F10.1.2: session attempt metadata and conditional write fencing -->
   <include file="db/changelog/0031_session_attempt_fencing.xml"/>
 
+  <!-- Per-user UTC-day session submission quota, independent of deletable session rows -->
+  <include file="db/changelog/0032_session_submission_quotas.xml"/>
+
 </databaseChangeLog>
