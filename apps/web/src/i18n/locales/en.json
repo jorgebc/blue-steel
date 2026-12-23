@@ -145,6 +145,7 @@
     "summaryPlaceholder": "Paste your raw session notes here…",
     "submitSession": "Submit session",
     "summaryRequired": "A session summary is required",
+    "summaryTooLong": "Summary must be 32,000 characters or fewer (approximately 8,000 estimated tokens). Split longer notes into multiple sessions.",
     "submissionFailed": "Submission failed.",
     "conflict": "Conflict",
     "thisSession": "This session",

@@ -108,6 +108,32 @@ class SubmitSessionServiceTest {
   }
 
   @Test
+  @DisplayName("should accept 32,000 characters at the 8,000 estimated-token budget")
+  void submit_summaryAtAlignedCharacterAndTokenLimits_isAccepted() {
+    SubmitSessionService service =
+        new SubmitSessionService(
+            membershipPort,
+            sessionRepository,
+            narrativeBlockRepository,
+            eventPublisher,
+            8_000,
+            DAILY_LIMIT);
+    String summary = "A".repeat(32_000);
+    when(membershipPort.resolveRole(CAMPAIGN_ID, CALLER_ID))
+        .thenReturn(Optional.of(CampaignRole.GM));
+    when(sessionRepository.findActiveByCampaignId(CAMPAIGN_ID)).thenReturn(Optional.empty());
+    when(sessionRepository.claimDailySubmissionQuota(CALLER_ID, DAILY_LIMIT)).thenReturn(1);
+
+    SubmitSessionResult result =
+        service.submit(new SubmitSessionCommand(CALLER_ID, CAMPAIGN_ID, summary));
+
+    assertThat(result.status()).isEqualTo(SessionStatus.PENDING);
+    ArgumentCaptor<NarrativeBlock> blockCaptor = ArgumentCaptor.forClass(NarrativeBlock.class);
+    verify(narrativeBlockRepository).save(blockCaptor.capture());
+    assertThat(blockCaptor.getValue().tokenCount()).isEqualTo(8_000);
+  }
+
+  @Test
   @DisplayName("should throw ActiveSessionExistsException when an active session already exists")
   void submit_activeSessionPresent_throwsActiveSessionExists() {
     when(membershipPort.resolveRole(CAMPAIGN_ID, CALLER_ID))

@@ -73,11 +73,13 @@ public class SubmitSessionService implements SubmitSessionUseCase {
     int estimatedTokens = (int) Math.ceil(command.summaryText().length() / 4.0);
     if (estimatedTokens > maxTokens) {
       throw new SummaryTooLargeException(
-          "Summary exceeds the token budget of "
+          "Summary exceeds the configured limit of "
+              + (4L * maxTokens)
+              + " characters (approximately "
               + maxTokens
-              + " (estimated "
+              + " estimated tokens; submitted summary is estimated at "
               + estimatedTokens
-              + " tokens)");
+              + "). Split longer notes into multiple sessions.");
     }
 
     sessionRepository

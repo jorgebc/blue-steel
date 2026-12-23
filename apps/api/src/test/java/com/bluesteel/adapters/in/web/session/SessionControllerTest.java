@@ -1,6 +1,8 @@
 package com.bluesteel.adapters.in.web.session;
 
 import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 import static org.springframework.security.test.web.servlet.setup.SecurityMockMvcConfigurers.springSecurity;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
@@ -142,6 +144,44 @@ class SessionControllerTest {
         .andExpect(status().isAccepted())
         .andExpect(jsonPath("$.data.sessionId").value(SESSION_ID.toString()))
         .andExpect(jsonPath("$.data.status").value("PENDING"));
+  }
+
+  @Test
+  @DisplayName("should accept a summary at the 32,000-character limit")
+  @WithMockUser(username = "00000000-0000-0000-0000-000000000001", roles = "USER")
+  void submit_summaryAtCharacterLimit_returns202() throws Exception {
+    String summary = "a".repeat(32_000);
+    when(submitSessionUseCase.submit(new SubmitSessionCommand(CALLER_ID, CAMPAIGN_ID, summary)))
+        .thenReturn(new SubmitSessionResult(SESSION_ID, SessionStatus.PENDING));
+
+    mockMvc
+        .perform(
+            post("/api/v1/campaigns/{id}/sessions", CAMPAIGN_ID)
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("{\"summaryText\":\"" + summary + "\"}"))
+        .andExpect(status().isAccepted());
+  }
+
+  @Test
+  @DisplayName("should reject a summary above the 32,000-character limit")
+  @WithMockUser(username = "00000000-0000-0000-0000-000000000001", roles = "USER")
+  void submit_summaryAboveCharacterLimit_returns400() throws Exception {
+    String summary = "a".repeat(32_001);
+
+    mockMvc
+        .perform(
+            post("/api/v1/campaigns/{id}/sessions", CAMPAIGN_ID)
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("{\"summaryText\":\"" + summary + "\"}"))
+        .andExpect(status().isBadRequest())
+        .andExpect(
+            jsonPath("$.errors[0].message")
+                .value(
+                    "Summary must be 32,000 characters or fewer (approximately 8,000 estimated tokens). "
+                        + "Split longer notes into multiple sessions."));
+
+    verify(submitSessionUseCase, never())
+        .submit(new SubmitSessionCommand(CALLER_ID, CAMPAIGN_ID, summary));
   }
 
   @Test
