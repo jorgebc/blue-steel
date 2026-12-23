@@ -47,7 +47,9 @@ public class QueryResponseParser {
       raw = objectMapper.readValue(json, RawAnswer.class);
     } catch (JsonProcessingException e) {
       // Do not log rawContent itself — it may contain campaign narrative (LOG-01).
-      log.error("Failed to parse LLM query-answering response as JSON", e);
+      log.error(
+          "Failed to parse LLM query-answering response as JSON exception_type={}",
+          e.getClass().getName());
       throw new QueryResponseParseException("Unparseable LLM query response", e);
     }
 

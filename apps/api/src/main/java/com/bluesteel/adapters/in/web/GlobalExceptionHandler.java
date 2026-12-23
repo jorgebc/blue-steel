@@ -371,7 +371,7 @@ public class GlobalExceptionHandler {
   @ExceptionHandler(RuntimeException.class)
   @ResponseStatus(HttpStatus.INTERNAL_SERVER_ERROR)
   public ApiResponse<Void> handleUnexpected(RuntimeException ex) {
-    log.error("Unhandled exception", ex);
+    log.error("Unhandled exception_type={}", ex.getClass().getName());
     return ApiResponse.error(ApiError.of("INTERNAL_ERROR", "An unexpected error occurred"));
   }
 }

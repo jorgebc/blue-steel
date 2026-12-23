@@ -204,7 +204,10 @@ public class QueryService implements AnswerQueryUseCase {
               Instant.now()));
     } catch (RuntimeException e) {
       log.error(
-          "Failed to persist Q&A log entry campaignId={} callerId={}", campaignId, callerId, e);
+          "Failed to persist Q&A log entry campaignId={} callerId={} exception_type={}",
+          campaignId,
+          callerId,
+          e.getClass().getName());
     }
   }
 }

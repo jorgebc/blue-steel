@@ -82,7 +82,10 @@ public class DiffGenerationService {
         }
       }
     } catch (Exception e) {
-      log.error("Diff generation failed sessionId={}", session.id(), e);
+      log.error(
+          "Diff generation failed sessionId={} exception_type={}",
+          session.id(),
+          e.getClass().getName());
       throw e;
     }
     log.info("Diff generation complete sessionId={}", session.id());
