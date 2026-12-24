@@ -84,6 +84,21 @@ public class ApplicationConfig {
     };
   }
 
+  /** Fails production startup if the configured embedding dimension is not 1536 (D-093). */
+  @Bean
+  @Profile("prod")
+  public SmartInitializingSingleton productionEmbeddingDimensionGuard(
+      @Value("${spring.liquibase.parameters.embeddingDimension}") int embeddingDimension) {
+    return () -> {
+      if (embeddingDimension != 1536) {
+        throw new IllegalStateException(
+            "Unsafe production profile: EMBEDDING_DIMENSION must be 1536 but was "
+                + embeddingDimension
+                + ".");
+      }
+    };
+  }
+
   @Bean
   public Clock clock() {
     return Clock.systemUTC();

@@ -67,4 +67,38 @@ class ProductionProfilePropertiesTest {
                   .contains("prod", "render-dev", "llm-real", "email-real");
             });
   }
+
+  @Test
+  @DisplayName("should derive Gemini embedding dimensions from EMBEDDING_DIMENSION in llm-real")
+  void llmReal_usesEmbeddingDimensionEnvVar() {
+    contextRunner
+        .withPropertyValues("spring.profiles.active=llm-real", "EMBEDDING_DIMENSION=1024")
+        .run(
+            context -> {
+              Environment environment = context.getEnvironment();
+              assertThat(
+                      environment.getProperty(
+                          "spring.ai.google.genai.embedding.text.options.dimensions"))
+                  .isEqualTo("1024");
+              assertThat(environment.getProperty("spring.liquibase.parameters.embeddingDimension"))
+                  .isEqualTo("1024");
+            });
+  }
+
+  @Test
+  @DisplayName("should derive Gemini embedding dimensions from EMBEDDING_DIMENSION in prod")
+  void prod_usesEmbeddingDimensionEnvVar() {
+    contextRunner
+        .withPropertyValues("spring.profiles.active=prod", "EMBEDDING_DIMENSION=1024")
+        .run(
+            context -> {
+              Environment environment = context.getEnvironment();
+              assertThat(
+                      environment.getProperty(
+                          "spring.ai.google.genai.embedding.text.options.dimensions"))
+                  .isEqualTo("1024");
+              assertThat(environment.getProperty("spring.liquibase.parameters.embeddingDimension"))
+                  .isEqualTo("1024");
+            });
+  }
 }

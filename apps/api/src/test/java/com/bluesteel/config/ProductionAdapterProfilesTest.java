@@ -89,6 +89,34 @@ class ProductionAdapterProfilesTest {
             });
   }
 
+  @Test
+  @DisplayName("should fail prod startup when EMBEDDING_DIMENSION is not 1536")
+  void prodWithNon1536EmbeddingDimension_failsStartup() {
+    contextRunner
+        .withPropertyValues("EMBEDDING_DIMENSION=1024")
+        .run(
+            context -> {
+              assertThat(context).hasFailed();
+              assertThat(context.getStartupFailure())
+                  .hasStackTraceContaining("EMBEDDING_DIMENSION must be 1536")
+                  .hasStackTraceContaining("1024");
+            });
+  }
+
+  @Test
+  @DisplayName("should fail prod,render-dev startup when EMBEDDING_DIMENSION is not 1536")
+  void prodRenderDevWithNon1536EmbeddingDimension_failsStartup() {
+    contextRunner
+        .withPropertyValues("spring.profiles.active=prod,render-dev", "EMBEDDING_DIMENSION=1024")
+        .run(
+            context -> {
+              assertThat(context).hasFailed();
+              assertThat(context.getStartupFailure())
+                  .hasStackTraceContaining("EMBEDDING_DIMENSION must be 1536")
+                  .hasStackTraceContaining("1024");
+            });
+  }
+
   @Configuration(proxyBeanMethods = false)
   @EnableConfigurationProperties({
     GoogleGenAiConnectionProperties.class,
