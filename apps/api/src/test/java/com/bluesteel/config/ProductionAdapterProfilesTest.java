@@ -19,10 +19,14 @@ import com.bluesteel.adapters.out.ai.SpringAiQueryAnsweringAdapter;
 import com.bluesteel.adapters.out.email.BrevoEmailAdapter;
 import com.bluesteel.adapters.out.email.MockEmailAdapter;
 import com.bluesteel.application.port.out.cost.LlmCostAccountingPort;
+import com.bluesteel.application.port.out.session.SessionRepository;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.springframework.ai.chat.model.ChatModel;
 import org.springframework.ai.embedding.EmbeddingModel;
+import org.springframework.ai.model.google.genai.autoconfigure.chat.GoogleGenAiConnectionProperties;
+import org.springframework.ai.model.google.genai.autoconfigure.embedding.GoogleGenAiEmbeddingConnectionProperties;
+import org.springframework.boot.context.properties.EnableConfigurationProperties;
 import org.springframework.boot.test.context.ConfigDataApplicationContextInitializer;
 import org.springframework.boot.test.context.TestConfiguration;
 import org.springframework.boot.test.context.runner.ApplicationContextRunner;
@@ -86,6 +90,10 @@ class ProductionAdapterProfilesTest {
   }
 
   @Configuration(proxyBeanMethods = false)
+  @EnableConfigurationProperties({
+    GoogleGenAiConnectionProperties.class,
+    GoogleGenAiEmbeddingConnectionProperties.class
+  })
   @Import({
     ApplicationConfig.class,
     LlmCostLogger.class,
@@ -120,6 +128,11 @@ class ProductionAdapterProfilesTest {
     @Bean
     LlmCostAccountingPort llmCostAccountingPort() {
       return mock(LlmCostAccountingPort.class);
+    }
+
+    @Bean
+    SessionRepository sessionRepository() {
+      return mock(SessionRepository.class);
     }
 
     @Bean
