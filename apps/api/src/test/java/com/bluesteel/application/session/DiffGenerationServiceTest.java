@@ -7,7 +7,12 @@ import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
+import static org.mockito.Mockito.when;
 
+import ch.qos.logback.classic.Level;
+import ch.qos.logback.classic.Logger;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.read.ListAppender;
 import com.bluesteel.application.model.ingestion.ConflictWarning;
 import com.bluesteel.application.model.ingestion.ExtractedEvent;
 import com.bluesteel.application.model.ingestion.ExtractedMention;
@@ -23,6 +28,7 @@ import com.bluesteel.application.model.session.NewEntityCard;
 import com.bluesteel.application.model.session.UncertainEntityCard;
 import com.bluesteel.application.port.out.session.SessionRepository;
 import com.bluesteel.application.service.session.DiffGenerationService;
+import com.bluesteel.domain.exception.StaleSessionAttemptException;
 import com.bluesteel.domain.session.Session;
 import com.bluesteel.domain.session.SessionStatus;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -36,6 +42,7 @@ import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
+import org.slf4j.LoggerFactory;
 
 @ExtendWith(MockitoExtension.class)
 @DisplayName("DiffGenerationService")
@@ -302,5 +309,39 @@ class DiffGenerationServiceTest {
     assertThat(session.status()).isEqualTo(SessionStatus.PROCESSING);
     assertThat(session.failureReason()).isNull();
     verifyNoInteractions(sessionRepository);
+  }
+
+  @Test
+  @DisplayName(
+      "should abort quietly with StaleSessionAttemptException and no ERROR log when saveDraftAttempt updates 0 rows")
+  void run_whenDraftSaveIsStale_abortsQuietlyWithoutErrorLog() throws Exception {
+    UUID attemptId = UUID.randomUUID();
+    Session session = Session.create(SESSION_ID, CAMPAIGN_ID, OWNER_ID, Instant.now());
+    session.claimInitialAttempt(attemptId);
+    when(sessionRepository.saveDraftAttempt(
+            org.mockito.ArgumentMatchers.eq(SESSION_ID),
+            org.mockito.ArgumentMatchers.eq(attemptId),
+            org.mockito.ArgumentMatchers.isA(String.class)))
+        .thenReturn(0);
+
+    Logger logger = (Logger) LoggerFactory.getLogger(DiffGenerationService.class);
+    ListAppender<ILoggingEvent> appender = new ListAppender<>();
+    appender.start();
+    logger.addAppender(appender);
+    try {
+      ExtractedMention mention = new ExtractedMention("Mira", "A warrior", "Mira fought.");
+      ExtractionResult extraction =
+          new ExtractionResult(
+              "Mira fought bravely.", List.of(mention), List.of(), List.of(), List.of());
+      ResolvedEntity resolved = new ResolvedEntity(mention, ResolutionOutcome.NEW, null);
+
+      assertThatThrownBy(() -> sut.run(session, extraction, List.of(resolved), List.of()))
+          .isInstanceOf(StaleSessionAttemptException.class);
+    } finally {
+      logger.detachAppender(appender);
+    }
+
+    assertThat(appender.list).noneMatch(event -> event.getLevel() == Level.ERROR);
+    verify(sessionRepository, org.mockito.Mockito.never()).save(any(Session.class));
   }
 }

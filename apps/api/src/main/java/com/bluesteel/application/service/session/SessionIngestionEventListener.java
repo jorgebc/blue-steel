@@ -240,14 +240,11 @@ public class SessionIngestionEventListener {
         originalFailure instanceof GeminiQuotaExceededException
             ? GEMINI_QUOTA_EXCEEDED
             : failureCode;
+    int updated;
     try {
-      int updated =
+      updated =
           sessionRepository.saveFailureAttempt(
               session.id(), attemptId, recordedFailureCode, failureStage);
-      if (updated != 1) {
-        throw new IllegalStateException("Session failure write was stale or deleted");
-      }
-      session.markFailed(recordedFailureCode);
     } catch (Exception persistenceFailure) {
       persistenceFailure.addSuppressed(originalFailure);
       log.error(
@@ -259,6 +256,10 @@ public class SessionIngestionEventListener {
           persistenceFailure.getClass().getName());
       throw persistenceFailure;
     }
+    if (updated != 1) {
+      throw new StaleSessionAttemptException();
+    }
+    session.markFailed(recordedFailureCode);
     log.error(
         "Pipeline stage failed sessionId={} failureCode={} exception_type={}",
         session.id(),

@@ -5,6 +5,10 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
+import ch.qos.logback.classic.Level;
+import ch.qos.logback.classic.Logger;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.read.ListAppender;
 import com.bluesteel.application.event.SessionSubmittedEvent;
 import com.bluesteel.application.model.ingestion.ConflictWarning;
 import com.bluesteel.application.model.ingestion.ExtractionResult;
@@ -35,6 +39,7 @@ import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
+import org.slf4j.LoggerFactory;
 
 @ExtendWith(MockitoExtension.class)
 @DisplayName("SessionIngestionEventListener")
@@ -544,5 +549,62 @@ class SessionIngestionEventListenerTest {
     verify(extractionPipelineService).run(processing, rawText, CONTENT_LANGUAGE);
     verify(sessionRepository, org.mockito.Mockito.never())
         .claimInitialAttempt(sessionId, attemptId);
+  }
+
+  @Test
+  @DisplayName(
+      "should abort quietly without ERROR log or markFailed when saveFailureAttempt updates 0 rows")
+  void onSessionSubmitted_staleFailureWrite_abortsQuietlyWithoutErrorLog() {
+    UUID sessionId = UUID.randomUUID();
+    UUID campaignId = UUID.randomUUID();
+    UUID ownerId = UUID.randomUUID();
+    UUID attemptId = UUID.randomUUID();
+    String rawText = "Mira entered the hall.";
+    Session processing =
+        Session.reconstitute(
+            sessionId,
+            campaignId,
+            ownerId,
+            com.bluesteel.domain.session.SessionStatus.PROCESSING,
+            null,
+            null,
+            null,
+            null,
+            Instant.now(),
+            Instant.now(),
+            1,
+            attemptId,
+            null);
+    NarrativeBlock block =
+        NarrativeBlock.create(UUID.randomUUID(), sessionId, rawText, 10, Instant.now());
+    ExtractionResult extraction =
+        new ExtractionResult("Mira entered.", List.of(), List.of(), List.of(), List.of());
+
+    when(sessionRepository.findById(sessionId)).thenReturn(Optional.of(processing));
+    when(narrativeBlockRepository.findBySessionId(sessionId)).thenReturn(Optional.of(block));
+    when(campaignRepository.findById(campaignId))
+        .thenReturn(Optional.of(campaign(campaignId, ownerId)));
+    when(extractionPipelineService.run(processing, rawText, CONTENT_LANGUAGE))
+        .thenReturn(extraction);
+    when(entityResolutionService.run(processing, extraction))
+        .thenThrow(new RuntimeException("Resolution provider unavailable"));
+    when(sessionRepository.saveFailureAttempt(
+            sessionId, attemptId, "ENTITY_RESOLUTION_FAILED", "ENTITY_RESOLUTION"))
+        .thenReturn(0);
+
+    Logger logger = (Logger) LoggerFactory.getLogger(SessionIngestionEventListener.class);
+    ListAppender<ILoggingEvent> appender = new ListAppender<>();
+    appender.start();
+    logger.addAppender(appender);
+    try {
+      sut.onSessionSubmitted(new SessionSubmittedEvent(sessionId, campaignId, attemptId, true));
+    } finally {
+      logger.detachAppender(appender);
+    }
+
+    assertThat(processing.status())
+        .isEqualTo(com.bluesteel.domain.session.SessionStatus.PROCESSING);
+    assertThat(processing.failureReason()).isNull();
+    assertThat(appender.list).noneMatch(event -> event.getLevel() == Level.ERROR);
   }
 }
