@@ -32,6 +32,7 @@ import org.springframework.ai.chat.client.ChatClient.CallResponseSpec;
 import org.springframework.ai.chat.client.ChatClient.ChatClientRequestSpec;
 import org.springframework.ai.chat.client.ResponseEntity;
 import org.springframework.ai.chat.model.ChatResponse;
+import org.springframework.beans.factory.annotation.Value;
 
 @ExtendWith(MockitoExtension.class)
 @DisplayName("SpringAiNarrativeExtractionAdapter")
@@ -216,5 +217,36 @@ class SpringAiNarrativeExtractionAdapterTest {
         .isInstanceOf(StaleSessionAttemptException.class);
 
     verify(chatClient, never()).prompt();
+  }
+
+  @Test
+  @DisplayName(
+      "should accept a 32,000-character summary when injected with the ingestion max-tokens property")
+  @SuppressWarnings("unchecked")
+  void extract_thirtyTwoThousandCharSummary_usesIngestionMaxTokensProperty() throws Exception {
+    Value valueAnnotation =
+        SpringAiNarrativeExtractionAdapter.class
+            .getConstructor(
+                ChatClient.class, LlmCostLogger.class, SessionRepository.class, int.class)
+            .getParameters()[3]
+            .getAnnotation(Value.class);
+    assertThat(valueAnnotation).isNotNull();
+    assertThat(valueAnnotation.value()).isEqualTo("${blue-steel.ingestion.max-tokens:8000}");
+
+    SpringAiNarrativeExtractionAdapter ingestionBudgetAdapter =
+        new SpringAiNarrativeExtractionAdapter(chatClient, costLogger, sessionRepository, 8000);
+    String summary = "a".repeat(32_000);
+    ChatClientRequestSpec requestSpec = mock(ChatClientRequestSpec.class, Answers.RETURNS_SELF);
+    CallResponseSpec callSpec = mock(CallResponseSpec.class);
+    ExtractionResult empty =
+        new ExtractionResult("header", List.of(), List.of(), List.of(), List.of());
+    when(chatClient.prompt()).thenReturn(requestSpec);
+    when(requestSpec.call()).thenReturn(callSpec);
+    when(callSpec.responseEntity(ExtractionResult.class))
+        .thenReturn(new ResponseEntity<>(null, empty));
+
+    ExtractionResult result = ingestionBudgetAdapter.extract(summary, "en", session);
+
+    assertThat(result).isEqualTo(empty);
   }
 }

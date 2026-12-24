@@ -74,7 +74,7 @@ public class SpringAiNarrativeExtractionAdapter implements NarrativeExtractionPo
       ChatClient chatClient,
       LlmCostLogger costLogger,
       SessionRepository sessionRepository,
-      @Value("${blue-steel.llm.extraction-max-tokens}") int maxContextTokens) {
+      @Value("${blue-steel.ingestion.max-tokens:8000}") int maxContextTokens) {
     this.chatClient = chatClient;
     this.costLogger = costLogger;
     this.sessionRepository = sessionRepository;
