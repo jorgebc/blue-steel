@@ -1,11 +1,16 @@
 package com.bluesteel.application.session;
 
+import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
+import ch.qos.logback.classic.Level;
+import ch.qos.logback.classic.Logger;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.read.ListAppender;
 import com.bluesteel.application.event.SessionCommittedEvent;
 import com.bluesteel.application.model.embedding.EntityEmbeddingRow;
 import com.bluesteel.application.model.worldstate.CommittedEntityVersion;
@@ -18,6 +23,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
+import org.slf4j.LoggerFactory;
 
 @DisplayName("EmbeddingGenerationListener")
 class EmbeddingGenerationListenerTest {
@@ -80,7 +86,40 @@ class EmbeddingGenerationListenerTest {
     // v1 failed embed → no insert for v1; v2 succeeds
     ArgumentCaptor<EntityEmbeddingRow> captor = ArgumentCaptor.forClass(EntityEmbeddingRow.class);
     verify(entityEmbeddingWritePort, times(1)).insert(captor.capture());
-    org.assertj.core.api.Assertions.assertThat(captor.getValue().entityVersionId())
-        .isEqualTo(v2.entityVersionId());
+    assertThat(captor.getValue().entityVersionId()).isEqualTo(v2.entityVersionId());
+  }
+
+  @Test
+  @DisplayName(
+      "should log only exception class and safe identifiers without passing throwable on failure")
+  void onSessionCommitted_embedFails_logsExceptionTypeWithoutThrowable() {
+    CommittedEntityVersion v1 =
+        new CommittedEntityVersion(
+            "actor", UUID.randomUUID(), UUID.randomUUID(), 1, "Frodo\n{}", "hash1");
+    doThrow(new IllegalStateException("secret-provider-detail"))
+        .when(embeddingPort)
+        .embed(v1.contentToEmbed());
+
+    Logger logger = (Logger) LoggerFactory.getLogger(EmbeddingGenerationListener.class);
+    ListAppender<ILoggingEvent> appender = new ListAppender<>();
+    appender.start();
+    logger.addAppender(appender);
+    try {
+      listener.onSessionCommitted(new SessionCommittedEvent(sessionId, campaignId, List.of(v1)));
+    } finally {
+      logger.detachAppender(appender);
+    }
+
+    assertThat(appender.list).hasSize(1);
+    ILoggingEvent event = appender.list.getFirst();
+    assertThat(event.getLevel()).isEqualTo(Level.ERROR);
+    assertThat(event.getThrowableProxy()).isNull();
+    assertThat(event.getFormattedMessage())
+        .contains("java.lang.IllegalStateException")
+        .contains(v1.entityType())
+        .contains(v1.entityId().toString())
+        .contains(v1.entityVersionId().toString())
+        .contains(sessionId.toString())
+        .doesNotContain("secret-provider-detail");
   }
 }

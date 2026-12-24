@@ -373,7 +373,7 @@ public class GlobalExceptionHandler {
   @ExceptionHandler(EmailDeliveryException.class)
   @ResponseStatus(HttpStatus.BAD_GATEWAY)
   public ApiResponse<Void> handleEmailDelivery(EmailDeliveryException ex) {
-    log.error("Email delivery failed", ex);
+    log.error("Email delivery failed exception_type={}", ex.getClass().getName());
     return ApiResponse.error(
         ApiError.of("EMAIL_DELIVERY_FAILED", "Could not send the email. Please try again."));
   }
