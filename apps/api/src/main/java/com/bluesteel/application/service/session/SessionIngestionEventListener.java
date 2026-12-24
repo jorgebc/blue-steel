@@ -112,11 +112,6 @@ public class SessionIngestionEventListener {
                     new IllegalStateException(
                         "Session not found for submitted event: " + event.sessionId()));
 
-    if (!event.attemptAlreadyClaimed()
-        && session.status() == com.bluesteel.domain.session.SessionStatus.PENDING) {
-      session.claimInitialAttempt(event.attemptId());
-    }
-
     if (event.attemptAlreadyClaimed()
         && (session.status() != com.bluesteel.domain.session.SessionStatus.PROCESSING
             || !Objects.equals(session.attemptId(), event.attemptId()))) {

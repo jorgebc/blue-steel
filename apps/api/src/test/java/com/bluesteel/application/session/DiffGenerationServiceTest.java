@@ -4,6 +4,10 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.eq;
+import static org.mockito.Mockito.isA;
+import static org.mockito.Mockito.lenient;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
@@ -56,6 +60,7 @@ class DiffGenerationServiceTest {
   private static final UUID SESSION_ID = UUID.fromString("11111111-1111-1111-1111-111111111111");
   private static final UUID CAMPAIGN_ID = UUID.fromString("22222222-2222-2222-2222-222222222222");
   private static final UUID OWNER_ID = UUID.fromString("33333333-3333-3333-3333-333333333333");
+  private static final UUID ATTEMPT_ID = UUID.fromString("55555555-5555-5555-5555-555555555555");
   private static final UUID MATCHED_ENTITY_ID =
       UUID.fromString("44444444-4444-4444-4444-444444444444");
 
@@ -63,12 +68,23 @@ class DiffGenerationServiceTest {
   void setUp() {
     objectMapper = new ObjectMapper();
     sut = new DiffGenerationService(sessionRepository, objectMapper);
+    lenient()
+        .when(sessionRepository.saveDraftAttempt(eq(SESSION_ID), eq(ATTEMPT_ID), isA(String.class)))
+        .thenReturn(1);
   }
 
   private Session processingSession() {
     Session s = Session.create(SESSION_ID, CAMPAIGN_ID, OWNER_ID, Instant.now());
-    s.startProcessing();
+    s.claimInitialAttempt(ATTEMPT_ID);
     return s;
+  }
+
+  private DiffPayload captureSavedPayload() throws Exception {
+    ArgumentCaptor<String> jsonCaptor = ArgumentCaptor.forClass(String.class);
+    verify(sessionRepository)
+        .saveDraftAttempt(eq(SESSION_ID), eq(ATTEMPT_ID), jsonCaptor.capture());
+    verify(sessionRepository, never()).save(any(Session.class));
+    return objectMapper.readValue(jsonCaptor.getValue(), DiffPayload.class);
   }
 
   @Test
@@ -84,12 +100,8 @@ class DiffGenerationServiceTest {
 
     sut.run(session, extraction, List.of(resolved), List.of());
 
-    ArgumentCaptor<Session> captor = ArgumentCaptor.forClass(Session.class);
-    verify(sessionRepository).save(captor.capture());
-    Session saved = captor.getValue();
-    assertThat(saved.status()).isEqualTo(SessionStatus.DRAFT);
-
-    DiffPayload payload = objectMapper.readValue(saved.diffPayload(), DiffPayload.class);
+    assertThat(session.status()).isEqualTo(SessionStatus.DRAFT);
+    DiffPayload payload = captureSavedPayload();
     assertThat(payload.actors()).hasSize(1);
     DiffCard card = payload.actors().get(0);
     assertThat(card).isInstanceOf(ExistingEntityCard.class);
@@ -114,10 +126,7 @@ class DiffGenerationServiceTest {
 
     sut.run(session, extraction, List.of(resolved), List.of());
 
-    ArgumentCaptor<Session> captor = ArgumentCaptor.forClass(Session.class);
-    verify(sessionRepository).save(captor.capture());
-    DiffPayload payload =
-        objectMapper.readValue(captor.getValue().diffPayload(), DiffPayload.class);
+    DiffPayload payload = captureSavedPayload();
     assertThat(payload.spaces()).hasSize(1);
     DiffCard card = payload.spaces().get(0);
     assertThat(card).isInstanceOf(NewEntityCard.class);
@@ -143,10 +152,7 @@ class DiffGenerationServiceTest {
 
     sut.run(session, extraction, List.of(resolved), List.of());
 
-    ArgumentCaptor<Session> captor = ArgumentCaptor.forClass(Session.class);
-    verify(sessionRepository).save(captor.capture());
-    DiffPayload payload =
-        objectMapper.readValue(captor.getValue().diffPayload(), DiffPayload.class);
+    DiffPayload payload = captureSavedPayload();
     assertThat(payload.events()).hasSize(1);
     DiffCard card = payload.events().get(0);
     assertThat(card).isInstanceOf(UncertainEntityCard.class);
@@ -172,10 +178,7 @@ class DiffGenerationServiceTest {
 
     sut.run(session, extraction, List.of(resolved), List.of(warning));
 
-    ArgumentCaptor<Session> captor = ArgumentCaptor.forClass(Session.class);
-    verify(sessionRepository).save(captor.capture());
-    DiffPayload payload =
-        objectMapper.readValue(captor.getValue().diffPayload(), DiffPayload.class);
+    DiffPayload payload = captureSavedPayload();
     assertThat(payload.detectedConflicts()).hasSize(1);
     ConflictCard conflict = payload.detectedConflicts().get(0);
     assertThat(conflict.entityId()).isEqualTo(MATCHED_ENTITY_ID);
@@ -199,10 +202,7 @@ class DiffGenerationServiceTest {
 
     sut.run(session, extraction, List.of(resolved), List.of());
 
-    ArgumentCaptor<Session> captor = ArgumentCaptor.forClass(Session.class);
-    verify(sessionRepository).save(captor.capture());
-    DiffPayload payload =
-        objectMapper.readValue(captor.getValue().diffPayload(), DiffPayload.class);
+    DiffPayload payload = captureSavedPayload();
     NewEntityCard card = (NewEntityCard) payload.actors().get(0);
     assertThat(card.fullProfile()).doesNotContainKey("description");
     assertThat(card.fullProfile()).containsKey("name");
@@ -226,10 +226,7 @@ class DiffGenerationServiceTest {
 
     sut.run(session, extraction, List.of(resolved), List.of());
 
-    ArgumentCaptor<Session> captor = ArgumentCaptor.forClass(Session.class);
-    verify(sessionRepository).save(captor.capture());
-    DiffPayload payload =
-        objectMapper.readValue(captor.getValue().diffPayload(), DiffPayload.class);
+    DiffPayload payload = captureSavedPayload();
     NewEntityCard card = (NewEntityCard) payload.relations().get(0);
     assertThat(card.fullProfile()).containsEntry("kind", "alliance");
   }
@@ -247,10 +244,7 @@ class DiffGenerationServiceTest {
 
     sut.run(session, extraction, List.of(resolved), List.of());
 
-    ArgumentCaptor<Session> captor = ArgumentCaptor.forClass(Session.class);
-    verify(sessionRepository).save(captor.capture());
-    DiffPayload payload =
-        objectMapper.readValue(captor.getValue().diffPayload(), DiffPayload.class);
+    DiffPayload payload = captureSavedPayload();
     NewEntityCard card = (NewEntityCard) payload.relations().get(0);
     assertThat(card.fullProfile()).doesNotContainKey("kind");
   }
@@ -273,10 +267,7 @@ class DiffGenerationServiceTest {
 
     sut.run(session, extraction, List.of(resolved), List.of());
 
-    ArgumentCaptor<Session> captor = ArgumentCaptor.forClass(Session.class);
-    verify(sessionRepository).save(captor.capture());
-    DiffPayload payload =
-        objectMapper.readValue(captor.getValue().diffPayload(), DiffPayload.class);
+    DiffPayload payload = captureSavedPayload();
     NewEntityCard card = (NewEntityCard) payload.events().get(0);
     assertThat(card.fullProfile()).containsEntry("spaceMention", "Thornwick");
     assertThat(card.fullProfile()).containsEntry("eventType", "arrival");
@@ -313,15 +304,38 @@ class DiffGenerationServiceTest {
 
   @Test
   @DisplayName(
+      "should throw IllegalStateException and log ERROR when attemptId is null instead of doing an unfenced save")
+  void run_whenAttemptIdIsNull_throwsIllegalStateExceptionAndLogsError() {
+    Session session = Session.create(SESSION_ID, CAMPAIGN_ID, OWNER_ID, Instant.now());
+    session.startProcessing();
+
+    Logger logger = (Logger) LoggerFactory.getLogger(DiffGenerationService.class);
+    ListAppender<ILoggingEvent> appender = new ListAppender<>();
+    appender.start();
+    logger.addAppender(appender);
+    try {
+      ExtractedMention mention = new ExtractedMention("Mira", "A warrior", "Mira fought.");
+      ExtractionResult extraction =
+          new ExtractionResult(
+              "Mira fought bravely.", List.of(mention), List.of(), List.of(), List.of());
+      ResolvedEntity resolved = new ResolvedEntity(mention, ResolutionOutcome.NEW, null);
+
+      assertThatThrownBy(() -> sut.run(session, extraction, List.of(resolved), List.of()))
+          .isInstanceOf(IllegalStateException.class);
+    } finally {
+      logger.detachAppender(appender);
+    }
+
+    assertThat(appender.list).anyMatch(event -> event.getLevel() == Level.ERROR);
+    verifyNoInteractions(sessionRepository);
+  }
+
+  @Test
+  @DisplayName(
       "should abort quietly with StaleSessionAttemptException and no ERROR log when saveDraftAttempt updates 0 rows")
   void run_whenDraftSaveIsStale_abortsQuietlyWithoutErrorLog() throws Exception {
-    UUID attemptId = UUID.randomUUID();
-    Session session = Session.create(SESSION_ID, CAMPAIGN_ID, OWNER_ID, Instant.now());
-    session.claimInitialAttempt(attemptId);
-    when(sessionRepository.saveDraftAttempt(
-            org.mockito.ArgumentMatchers.eq(SESSION_ID),
-            org.mockito.ArgumentMatchers.eq(attemptId),
-            org.mockito.ArgumentMatchers.isA(String.class)))
+    Session session = processingSession();
+    when(sessionRepository.saveDraftAttempt(eq(SESSION_ID), eq(ATTEMPT_ID), isA(String.class)))
         .thenReturn(0);
 
     Logger logger = (Logger) LoggerFactory.getLogger(DiffGenerationService.class);
@@ -342,6 +356,6 @@ class DiffGenerationServiceTest {
     }
 
     assertThat(appender.list).noneMatch(event -> event.getLevel() == Level.ERROR);
-    verify(sessionRepository, org.mockito.Mockito.never()).save(any(Session.class));
+    verify(sessionRepository, never()).save(any(Session.class));
   }
 }

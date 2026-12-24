@@ -73,14 +73,13 @@ public class DiffGenerationService {
 
       String json = objectMapper.writeValueAsString(payload);
       if (session.attemptId() == null) {
-        session.toDraft(json);
-        sessionRepository.save(session);
-      } else {
-        session.toDraft(json, session.attemptId());
-        int updated = sessionRepository.saveDraftAttempt(session.id(), session.attemptId(), json);
-        if (updated != 1) {
-          throw new StaleSessionAttemptException();
-        }
+        throw new IllegalStateException(
+            "Session attemptId is required for fenced draft save: " + session.id());
+      }
+      session.toDraft(json, session.attemptId());
+      int updated = sessionRepository.saveDraftAttempt(session.id(), session.attemptId(), json);
+      if (updated != 1) {
+        throw new StaleSessionAttemptException();
       }
     } catch (StaleSessionAttemptException e) {
       throw e;

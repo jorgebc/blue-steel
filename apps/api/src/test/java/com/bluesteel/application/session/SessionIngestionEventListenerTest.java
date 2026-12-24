@@ -85,6 +85,12 @@ class SessionIngestionEventListenerTest {
             Runnable::run);
   }
 
+  private Session claimedSession(UUID sessionId, UUID campaignId, UUID ownerId, UUID attemptId) {
+    Session session = Session.create(sessionId, campaignId, ownerId, Instant.now());
+    session.claimInitialAttempt(attemptId);
+    return session;
+  }
+
   private Campaign campaign(UUID campaignId, UUID ownerId) {
     return Campaign.create(campaignId, "Test Campaign", ownerId, Instant.now(), CONTENT_LANGUAGE);
   }
@@ -96,9 +102,10 @@ class SessionIngestionEventListenerTest {
     UUID sessionId = UUID.randomUUID();
     UUID campaignId = UUID.randomUUID();
     UUID ownerId = UUID.randomUUID();
+    UUID attemptId = UUID.randomUUID();
     String rawText = "The heroes stormed the fortress at dawn.";
 
-    Session session = Session.create(sessionId, campaignId, ownerId, Instant.now());
+    Session session = claimedSession(sessionId, campaignId, ownerId, attemptId);
     NarrativeBlock block =
         NarrativeBlock.create(UUID.randomUUID(), sessionId, rawText, 10, Instant.now());
     ExtractionResult extractionResult =
@@ -114,7 +121,7 @@ class SessionIngestionEventListenerTest {
     when(conflictDetectionService.run(session, extractionResult, List.of(), CONTENT_LANGUAGE))
         .thenReturn(List.of());
 
-    sut.onSessionSubmitted(new SessionSubmittedEvent(sessionId, campaignId));
+    sut.onSessionSubmitted(new SessionSubmittedEvent(sessionId, campaignId, attemptId));
 
     ArgumentCaptor<Session> sessionCaptor = ArgumentCaptor.forClass(Session.class);
     ArgumentCaptor<String> textCaptor = ArgumentCaptor.forClass(String.class);
@@ -134,7 +141,7 @@ class SessionIngestionEventListenerTest {
     UUID campaignId = UUID.randomUUID();
     UUID ownerId = UUID.randomUUID();
     UUID attemptId = UUID.randomUUID();
-    Session session = Session.create(sessionId, campaignId, ownerId, Instant.now());
+    Session session = claimedSession(sessionId, campaignId, ownerId, attemptId);
     NarrativeBlock block =
         NarrativeBlock.create(UUID.randomUUID(), sessionId, "A session summary.", 5, Instant.now());
 
@@ -201,9 +208,10 @@ class SessionIngestionEventListenerTest {
     UUID sessionId = UUID.randomUUID();
     UUID campaignId = UUID.randomUUID();
     UUID ownerId = UUID.randomUUID();
+    UUID attemptId = UUID.randomUUID();
     String rawText = "The heroes discovered an ancient temple.";
 
-    Session session = Session.create(sessionId, campaignId, ownerId, Instant.now());
+    Session session = claimedSession(sessionId, campaignId, ownerId, attemptId);
     NarrativeBlock block =
         NarrativeBlock.create(UUID.randomUUID(), sessionId, rawText, 10, Instant.now());
     ExtractionResult extractionResult =
@@ -219,7 +227,7 @@ class SessionIngestionEventListenerTest {
     when(conflictDetectionService.run(session, extractionResult, List.of(), CONTENT_LANGUAGE))
         .thenReturn(List.of());
 
-    sut.onSessionSubmitted(new SessionSubmittedEvent(sessionId, campaignId));
+    sut.onSessionSubmitted(new SessionSubmittedEvent(sessionId, campaignId, attemptId));
 
     ArgumentCaptor<Session> sessionCaptor = ArgumentCaptor.forClass(Session.class);
     ArgumentCaptor<ExtractionResult> extractionCaptor =
@@ -237,9 +245,10 @@ class SessionIngestionEventListenerTest {
     UUID sessionId = UUID.randomUUID();
     UUID campaignId = UUID.randomUUID();
     UUID ownerId = UUID.randomUUID();
+    UUID attemptId = UUID.randomUUID();
     String rawText = "Mira appeared at the castle gates.";
 
-    Session session = Session.create(sessionId, campaignId, ownerId, Instant.now());
+    Session session = claimedSession(sessionId, campaignId, ownerId, attemptId);
     NarrativeBlock block =
         NarrativeBlock.create(UUID.randomUUID(), sessionId, rawText, 10, Instant.now());
     ExtractionResult extractionResult =
@@ -257,7 +266,7 @@ class SessionIngestionEventListenerTest {
             session, extractionResult, List.of(resolved), CONTENT_LANGUAGE))
         .thenReturn(List.of(new ConflictWarning("Mira", "Contradiction found.")));
 
-    sut.onSessionSubmitted(new SessionSubmittedEvent(sessionId, campaignId));
+    sut.onSessionSubmitted(new SessionSubmittedEvent(sessionId, campaignId, attemptId));
 
     ArgumentCaptor<Session> sessionCaptor = ArgumentCaptor.forClass(Session.class);
     ArgumentCaptor<ExtractionResult> extractionCaptor =
@@ -286,9 +295,10 @@ class SessionIngestionEventListenerTest {
     UUID sessionId = UUID.randomUUID();
     UUID campaignId = UUID.randomUUID();
     UUID ownerId = UUID.randomUUID();
+    UUID attemptId = UUID.randomUUID();
     String rawText = "The dragon descended upon the village.";
 
-    Session session = Session.create(sessionId, campaignId, ownerId, Instant.now());
+    Session session = claimedSession(sessionId, campaignId, ownerId, attemptId);
     NarrativeBlock block =
         NarrativeBlock.create(UUID.randomUUID(), sessionId, rawText, 10, Instant.now());
     ExtractionResult extractionResult =
@@ -307,7 +317,7 @@ class SessionIngestionEventListenerTest {
             session, extractionResult, List.of(resolved), CONTENT_LANGUAGE))
         .thenReturn(List.of(conflict));
 
-    sut.onSessionSubmitted(new SessionSubmittedEvent(sessionId, campaignId));
+    sut.onSessionSubmitted(new SessionSubmittedEvent(sessionId, campaignId, attemptId));
 
     ArgumentCaptor<Session> sessionCaptor = ArgumentCaptor.forClass(Session.class);
     ArgumentCaptor<ExtractionResult> extractionCaptor =
@@ -338,13 +348,13 @@ class SessionIngestionEventListenerTest {
     UUID ownerId = UUID.randomUUID();
     String rawText = "Mira entered the hall.";
 
-    Session session = Session.create(sessionId, campaignId, ownerId, Instant.now());
+    UUID attemptId = UUID.randomUUID();
+    Session session = claimedSession(sessionId, campaignId, ownerId, attemptId);
     NarrativeBlock block =
         NarrativeBlock.create(UUID.randomUUID(), sessionId, rawText, 10, Instant.now());
     ExtractionResult extraction =
         new ExtractionResult("Mira entered.", List.of(), List.of(), List.of(), List.of());
     RuntimeException resolutionFailure = new RuntimeException("Resolution provider unavailable");
-    UUID attemptId = UUID.randomUUID();
 
     when(sessionRepository.findById(sessionId)).thenReturn(Optional.of(session));
     when(narrativeBlockRepository.findBySessionId(sessionId)).thenReturn(Optional.of(block));
@@ -368,12 +378,12 @@ class SessionIngestionEventListenerTest {
     UUID campaignId = UUID.randomUUID();
     UUID ownerId = UUID.randomUUID();
     String rawText = "The party reached the observatory.";
-    Session session = Session.create(sessionId, campaignId, ownerId, Instant.now());
+    UUID attemptId = UUID.randomUUID();
+    Session session = claimedSession(sessionId, campaignId, ownerId, attemptId);
     NarrativeBlock block =
         NarrativeBlock.create(UUID.randomUUID(), sessionId, rawText, 10, Instant.now());
     GeminiQuotaExceededException quotaException =
         new GeminiQuotaExceededException(new RuntimeException("synthetic quota"));
-    UUID attemptId = UUID.randomUUID();
 
     when(sessionRepository.findById(sessionId)).thenReturn(Optional.of(session));
     when(narrativeBlockRepository.findBySessionId(sessionId)).thenReturn(Optional.of(block));
@@ -399,14 +409,14 @@ class SessionIngestionEventListenerTest {
     UUID ownerId = UUID.randomUUID();
     String rawText = "The queen refused the decree.";
 
-    Session session = Session.create(sessionId, campaignId, ownerId, Instant.now());
+    UUID attemptId = UUID.randomUUID();
+    Session session = claimedSession(sessionId, campaignId, ownerId, attemptId);
     NarrativeBlock block =
         NarrativeBlock.create(UUID.randomUUID(), sessionId, rawText, 10, Instant.now());
     ExtractionResult extraction =
         new ExtractionResult("The decree was refused.", List.of(), List.of(), List.of(), List.of());
     List<ResolvedEntity> resolved = List.of();
     RuntimeException conflictFailure = new RuntimeException("Conflict provider unavailable");
-    UUID attemptId = UUID.randomUUID();
 
     when(sessionRepository.findById(sessionId)).thenReturn(Optional.of(session));
     when(narrativeBlockRepository.findBySessionId(sessionId)).thenReturn(Optional.of(block));
@@ -432,8 +442,8 @@ class SessionIngestionEventListenerTest {
     UUID sessionId = UUID.randomUUID();
     UUID campaignId = UUID.randomUUID();
     UUID ownerId = UUID.randomUUID();
-    Session session = Session.create(sessionId, campaignId, ownerId, Instant.now());
     UUID attemptId = UUID.randomUUID();
+    Session session = claimedSession(sessionId, campaignId, ownerId, attemptId);
 
     when(sessionRepository.findById(sessionId)).thenReturn(Optional.of(session));
     when(narrativeBlockRepository.findBySessionId(sessionId)).thenReturn(Optional.empty());
@@ -454,14 +464,14 @@ class SessionIngestionEventListenerTest {
     UUID ownerId = UUID.randomUUID();
     String rawText = "Mira entered the hall.";
 
-    Session session = Session.create(sessionId, campaignId, ownerId, Instant.now());
+    UUID attemptId = UUID.randomUUID();
+    Session session = claimedSession(sessionId, campaignId, ownerId, attemptId);
     NarrativeBlock block =
         NarrativeBlock.create(UUID.randomUUID(), sessionId, rawText, 10, Instant.now());
     ExtractionResult extraction =
         new ExtractionResult("Mira entered.", List.of(), List.of(), List.of(), List.of());
     RuntimeException resolutionFailure = new RuntimeException("Resolution provider unavailable");
     RuntimeException persistenceFailure = new RuntimeException("Database unavailable");
-    UUID attemptId = UUID.randomUUID();
 
     when(sessionRepository.findById(sessionId)).thenReturn(Optional.of(session));
     when(narrativeBlockRepository.findBySessionId(sessionId)).thenReturn(Optional.of(block));
