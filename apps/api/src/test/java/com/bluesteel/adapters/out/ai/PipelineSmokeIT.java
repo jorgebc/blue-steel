@@ -5,6 +5,7 @@ import static org.springframework.http.HttpMethod.GET;
 import static org.springframework.http.HttpMethod.POST;
 
 import com.bluesteel.BlueSteelApplication;
+import com.bluesteel.PostgresTestImages;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
@@ -55,7 +56,7 @@ class PipelineSmokeIT {
 
   static {
     postgres =
-        new PostgreSQLContainer<>("pgvector/pgvector:pg16")
+        new PostgreSQLContainer<>(PostgresTestImages.PGVECTOR)
             .withDatabaseName("bluesteel_smoke_test")
             .withUsername("test")
             .withPassword("test");

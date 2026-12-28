@@ -124,4 +124,13 @@ class EntityEmbeddingWriteAdapterIT extends TestcontainersPostgresBaseIT {
             entityVersion.entityVersionId());
     assertThat(storedDimension).isEqualTo(embedding.length);
   }
+
+  @Test
+  @DisplayName("should install pgvector extension version 0.8.7")
+  void pgvectorExtension_versionIsPinnedTo087() {
+    String extVersion =
+        jdbcTemplate.queryForObject(
+            "SELECT extversion FROM pg_extension WHERE extname = 'vector'", String.class);
+    assertThat(extVersion).isEqualTo("0.8.7");
+  }
 }
