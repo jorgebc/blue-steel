@@ -1,6 +1,6 @@
 name: Backend CI/CD
 
-# Triggered only when backend files change (D-048)
+# API image builds run for backend code and backend workflow changes (D-048)
 on:
   push:
     branches:
@@ -9,9 +9,11 @@ on:
       - 'v*.*.*'
     paths:
       - 'apps/api/**'
+      - '.github/workflows/backend.yml'
   pull_request:
     paths:
       - 'apps/api/**'
+      - '.github/workflows/backend.yml'
 
 jobs:
   # ── Dependency Review ────────────────────────────────────────────────────────
@@ -179,6 +181,25 @@ jobs:
           subject-name: ghcr.io/${{ github.repository }}/api
           subject-digest: ${{ steps.push.outputs.digest }}
           push-to-registry: true
+
+      - name: Publish image release summary
+        env:
+          IMAGE_NAME: ghcr.io/${{ github.repository }}/api
+          IMAGE_TAGS: ${{ steps.metadata.outputs.tags }}
+          IMAGE_DIGEST: ${{ steps.push.outputs.digest }}
+          SOURCE_COMMIT: ${{ github.sha }}
+        run: |
+          SHA_IMAGE="$(printf '%s\n' "$IMAGE_TAGS" | grep -m1 ':sha-')"
+          {
+            echo "### API image published for homelab"
+            echo
+            echo "- Homelab image: \`$SHA_IMAGE\`"
+            echo "- Digest: \`$IMAGE_NAME@$IMAGE_DIGEST\`"
+            echo "- Source commit: \`$SOURCE_COMMIT\`"
+            echo "- Platform: \`linux/amd64\`"
+            echo "- Blocking CRITICAL scan: passed (no fixable CRITICAL findings)"
+            echo "- HIGH/CRITICAL scan: report only and non-blocking; inspect Trivy output"
+          } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Deploy to Render
         if: github.ref == 'refs/heads/main'
