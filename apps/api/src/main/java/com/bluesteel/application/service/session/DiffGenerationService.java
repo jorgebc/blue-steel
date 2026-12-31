@@ -14,6 +14,7 @@ import com.bluesteel.application.model.session.ExistingEntityCard;
 import com.bluesteel.application.model.session.NewEntityCard;
 import com.bluesteel.application.model.session.UncertainEntityCard;
 import com.bluesteel.application.port.out.session.SessionRepository;
+import com.bluesteel.domain.exception.StaleSessionAttemptException;
 import com.bluesteel.domain.session.Session;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import java.util.ArrayList;
@@ -72,17 +73,21 @@ public class DiffGenerationService {
 
       String json = objectMapper.writeValueAsString(payload);
       if (session.attemptId() == null) {
-        session.toDraft(json);
-        sessionRepository.save(session);
-      } else {
-        session.toDraft(json, session.attemptId());
-        int updated = sessionRepository.saveDraftAttempt(session.id(), session.attemptId(), json);
-        if (updated != 1) {
-          throw new IllegalStateException("Session draft write was stale or deleted");
-        }
+        throw new IllegalStateException(
+            "Session attemptId is required for fenced draft save: " + session.id());
       }
+      session.toDraft(json, session.attemptId());
+      int updated = sessionRepository.saveDraftAttempt(session.id(), session.attemptId(), json);
+      if (updated != 1) {
+        throw new StaleSessionAttemptException();
+      }
+    } catch (StaleSessionAttemptException e) {
+      throw e;
     } catch (Exception e) {
-      log.error("Diff generation failed sessionId={}", session.id(), e);
+      log.error(
+          "Diff generation failed sessionId={} exception_type={}",
+          session.id(),
+          e.getClass().getName());
       throw e;
     }
     log.info("Diff generation complete sessionId={}", session.id());

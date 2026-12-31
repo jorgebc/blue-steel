@@ -47,12 +47,12 @@ public class EmbeddingGenerationListener {
                 version.contentHash()));
       } catch (Exception e) {
         log.error(
-            "Embedding generation failed — entityType={} entityId={} entityVersionId={} sessionId={}",
+            "Embedding generation failed — entityType={} entityId={} entityVersionId={} sessionId={} exception_type={}",
             version.entityType(),
             version.entityId(),
             version.entityVersionId(),
             event.sessionId(),
-            e);
+            e.getClass().getName());
       }
     }
   }

@@ -5,12 +5,14 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 import com.bluesteel.application.model.ingestion.EntityContext;
 import com.bluesteel.application.model.query.Citation;
 import com.bluesteel.application.model.query.QueryResponse;
 import com.bluesteel.config.LlmCostLogger;
+import com.bluesteel.domain.exception.QueryOutputTruncatedException;
 import com.bluesteel.domain.exception.TokenBudgetExceededException;
 import java.time.Instant;
 import java.util.List;
@@ -44,7 +46,8 @@ class SpringAiQueryAnsweringAdapterTest {
   @BeforeEach
   void setUp() {
     adapter =
-        new SpringAiQueryAnsweringAdapter(chatClient, promptAssembler, responseParser, costLogger);
+        new SpringAiQueryAnsweringAdapter(
+            chatClient, promptAssembler, responseParser, costLogger, 6000);
   }
 
   @Test
@@ -109,5 +112,27 @@ class SpringAiQueryAnsweringAdapterTest {
         .isInstanceOf(TokenBudgetExceededException.class);
 
     verify(chatClient, never()).prompt();
+  }
+
+  @Test
+  @DisplayName("should report provider output truncation before trying to parse the answer")
+  void answer_outputTruncated_throwsDedicatedException() {
+    String question = "Who is Aragorn?";
+    String systemPrompt = "bounded prompt";
+    when(promptAssembler.assemble(question, List.of(), "en")).thenReturn(systemPrompt);
+    ChatClientRequestSpec requestSpec = mock(ChatClientRequestSpec.class, Answers.RETURNS_SELF);
+    CallResponseSpec callSpec = mock(CallResponseSpec.class);
+    ChatResponse chatResponse = mock(ChatResponse.class, Answers.RETURNS_DEEP_STUBS);
+    when(chatResponse.getResult().getMetadata().getFinishReason()).thenReturn("MAX_TOKENS");
+    when(chatResponse.getMetadata().getUsage().getPromptTokens()).thenReturn(10);
+    when(chatResponse.getMetadata().getUsage().getCompletionTokens()).thenReturn(6000);
+    when(chatClient.prompt()).thenReturn(requestSpec);
+    when(requestSpec.call()).thenReturn(callSpec);
+    when(callSpec.chatResponse()).thenReturn(chatResponse);
+
+    assertThatThrownBy(() -> adapter.answer(question, List.of(), "en"))
+        .isInstanceOf(QueryOutputTruncatedException.class);
+
+    verifyNoInteractions(responseParser);
   }
 }

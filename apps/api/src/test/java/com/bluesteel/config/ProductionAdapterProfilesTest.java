@@ -19,10 +19,14 @@ import com.bluesteel.adapters.out.ai.SpringAiQueryAnsweringAdapter;
 import com.bluesteel.adapters.out.email.BrevoEmailAdapter;
 import com.bluesteel.adapters.out.email.MockEmailAdapter;
 import com.bluesteel.application.port.out.cost.LlmCostAccountingPort;
+import com.bluesteel.application.port.out.session.SessionRepository;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.springframework.ai.chat.model.ChatModel;
 import org.springframework.ai.embedding.EmbeddingModel;
+import org.springframework.ai.model.google.genai.autoconfigure.chat.GoogleGenAiConnectionProperties;
+import org.springframework.ai.model.google.genai.autoconfigure.embedding.GoogleGenAiEmbeddingConnectionProperties;
+import org.springframework.boot.context.properties.EnableConfigurationProperties;
 import org.springframework.boot.test.context.ConfigDataApplicationContextInitializer;
 import org.springframework.boot.test.context.TestConfiguration;
 import org.springframework.boot.test.context.runner.ApplicationContextRunner;
@@ -85,7 +89,39 @@ class ProductionAdapterProfilesTest {
             });
   }
 
+  @Test
+  @DisplayName("should fail prod startup when EMBEDDING_DIMENSION is not 1536")
+  void prodWithNon1536EmbeddingDimension_failsStartup() {
+    contextRunner
+        .withPropertyValues("EMBEDDING_DIMENSION=1024")
+        .run(
+            context -> {
+              assertThat(context).hasFailed();
+              assertThat(context.getStartupFailure())
+                  .hasStackTraceContaining("EMBEDDING_DIMENSION must be 1536")
+                  .hasStackTraceContaining("1024");
+            });
+  }
+
+  @Test
+  @DisplayName("should fail prod,render-dev startup when EMBEDDING_DIMENSION is not 1536")
+  void prodRenderDevWithNon1536EmbeddingDimension_failsStartup() {
+    contextRunner
+        .withPropertyValues("spring.profiles.active=prod,render-dev", "EMBEDDING_DIMENSION=1024")
+        .run(
+            context -> {
+              assertThat(context).hasFailed();
+              assertThat(context.getStartupFailure())
+                  .hasStackTraceContaining("EMBEDDING_DIMENSION must be 1536")
+                  .hasStackTraceContaining("1024");
+            });
+  }
+
   @Configuration(proxyBeanMethods = false)
+  @EnableConfigurationProperties({
+    GoogleGenAiConnectionProperties.class,
+    GoogleGenAiEmbeddingConnectionProperties.class
+  })
   @Import({
     ApplicationConfig.class,
     LlmCostLogger.class,
@@ -120,6 +156,11 @@ class ProductionAdapterProfilesTest {
     @Bean
     LlmCostAccountingPort llmCostAccountingPort() {
       return mock(LlmCostAccountingPort.class);
+    }
+
+    @Bean
+    SessionRepository sessionRepository() {
+      return mock(SessionRepository.class);
     }
 
     @Bean

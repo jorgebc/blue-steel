@@ -4,6 +4,7 @@ import com.bluesteel.application.model.ingestion.ConflictWarning;
 import com.bluesteel.application.model.ingestion.EntityContext;
 import com.bluesteel.application.model.ingestion.ExtractionResult;
 import com.bluesteel.application.port.out.ingestion.ConflictDetectionPort;
+import com.bluesteel.domain.session.Session;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicInteger;
 import org.springframework.context.annotation.Profile;
@@ -21,7 +22,10 @@ public class MockConflictDetectionAdapter implements ConflictDetectionPort {
 
   @Override
   public List<ConflictWarning> detect(
-      ExtractionResult extraction, List<EntityContext> relevantContext, String contentLanguage) {
+      ExtractionResult extraction,
+      List<EntityContext> relevantContext,
+      String contentLanguage,
+      Session session) {
     if (callCount.getAndIncrement() == 0) {
       String description =
           "es".equalsIgnoreCase(contentLanguage)

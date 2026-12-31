@@ -2,7 +2,7 @@ package com.bluesteel.application.service.session;
 
 import com.bluesteel.application.model.ingestion.ExtractionResult;
 import com.bluesteel.application.port.out.ingestion.NarrativeExtractionPort;
-import com.bluesteel.application.port.out.session.SessionRepository;
+import com.bluesteel.domain.exception.StaleSessionAttemptException;
 import com.bluesteel.domain.session.Session;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -20,12 +20,9 @@ public class ExtractionPipelineService {
   private static final Logger log = LoggerFactory.getLogger(ExtractionPipelineService.class);
 
   private final NarrativeExtractionPort narrativeExtractionPort;
-  private final SessionRepository sessionRepository;
 
-  public ExtractionPipelineService(
-      NarrativeExtractionPort narrativeExtractionPort, SessionRepository sessionRepository) {
+  public ExtractionPipelineService(NarrativeExtractionPort narrativeExtractionPort) {
     this.narrativeExtractionPort = narrativeExtractionPort;
-    this.sessionRepository = sessionRepository;
   }
 
   /**
@@ -36,23 +33,21 @@ public class ExtractionPipelineService {
   public ExtractionResult run(Session session, String rawSummaryText, String contentLanguage) {
     log.info("Starting extraction stage session_id={}", session.id());
     if (session.attemptId() == null) {
-      session.startProcessing();
-      sessionRepository.save(session);
-    } else {
-      int updated = sessionRepository.saveProcessingAttempt(session.id(), session.attemptId());
-      if (updated != 1) {
-        throw new IllegalStateException("Session processing write was stale or deleted");
-      }
+      throw new StaleSessionAttemptException();
     }
 
     MDC.put("session_id", session.id().toString());
     MDC.put("user_id", session.ownerId().toString());
     try {
-      ExtractionResult result = narrativeExtractionPort.extract(rawSummaryText, contentLanguage);
+      ExtractionResult result =
+          narrativeExtractionPort.extract(rawSummaryText, contentLanguage, session);
       log.info("Extraction complete session_id={}", session.id());
       return result;
     } catch (Exception e) {
-      log.error("Extraction failed session_id={}", session.id(), e);
+      log.error(
+          "Extraction failed session_id={} exception_type={}",
+          session.id(),
+          e.getClass().getName());
       throw e;
     } finally {
       MDC.remove("session_id");

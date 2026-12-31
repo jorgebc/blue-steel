@@ -13,6 +13,7 @@ import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Sort;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Component;
+import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 
 /** JPA-backed implementation of {@link SessionRepository}. */
@@ -31,6 +32,32 @@ public class SessionPersistenceAdapter implements SessionRepository {
   @Override
   public void save(Session session) {
     jpaRepository.save(toEntity(session));
+  }
+
+  @Override
+  public int claimDailySubmissionQuota(UUID ownerId, int dailyLimit) {
+    List<Integer> claimed =
+        jdbcTemplate.query(
+            """
+            INSERT INTO session_submission_quotas
+              (user_id, quota_date, accepted_count, created_at, updated_at)
+            VALUES (?, (clock_timestamp() AT TIME ZONE 'UTC')::date, 1, now(), now())
+            ON CONFLICT (user_id) DO UPDATE
+            SET quota_date = EXCLUDED.quota_date,
+                accepted_count = CASE
+                  WHEN session_submission_quotas.quota_date = EXCLUDED.quota_date
+                  THEN session_submission_quotas.accepted_count + 1
+                  ELSE 1
+                END,
+                updated_at = clock_timestamp()
+            WHERE session_submission_quotas.quota_date <> EXCLUDED.quota_date
+               OR session_submission_quotas.accepted_count < ?
+            RETURNING accepted_count
+            """,
+            (rs, rowNum) -> rs.getInt(1),
+            ownerId,
+            dailyLimit);
+    return claimed.isEmpty() ? 0 : claimed.getFirst();
   }
 
   @Override
@@ -58,9 +85,9 @@ public class SessionPersistenceAdapter implements SessionRepository {
   }
 
   @Override
-  @Transactional
-  public int saveProcessingAttempt(UUID sessionId, UUID attemptId) {
-    return jpaRepository.saveProcessingAttempt(sessionId, attemptId);
+  @Transactional(propagation = Propagation.REQUIRES_NEW)
+  public int heartbeatProcessingAttempt(UUID sessionId, UUID attemptId) {
+    return jpaRepository.heartbeatProcessingAttempt(sessionId, attemptId);
   }
 
   @Override

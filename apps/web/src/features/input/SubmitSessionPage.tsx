@@ -22,6 +22,7 @@ import {
 import { Textarea } from '@/components/ui/textarea'
 
 type FormValues = { summaryText: string }
+const MAX_SUMMARY_CHARACTERS = 32_000
 
 /**
  * Submission form for a raw session summary. Editors and GMs only — a `player`
@@ -41,7 +42,14 @@ export function SubmitSessionPage() {
   const [recoverySessionId, setRecoverySessionId] = useState<string | null>(null)
 
   const form = useForm<FormValues>({
-    resolver: zodResolver(z.object({ summaryText: z.string().min(1, t('input.summaryRequired')) })),
+    resolver: zodResolver(
+      z.object({
+        summaryText: z
+          .string()
+          .min(1, t('input.summaryRequired'))
+          .max(MAX_SUMMARY_CHARACTERS, t('input.summaryTooLong')),
+      })
+    ),
     defaultValues: { summaryText: '' },
   })
 
@@ -125,7 +133,12 @@ export function SubmitSessionPage() {
                 <FormItem>
                   <FormLabel>{t('input.sessionSummary')}</FormLabel>
                   <FormControl>
-                    <Textarea rows={12} placeholder={t('input.summaryPlaceholder')} {...field} />
+                    <Textarea
+                      rows={12}
+                      maxLength={MAX_SUMMARY_CHARACTERS}
+                      placeholder={t('input.summaryPlaceholder')}
+                      {...field}
+                    />
                   </FormControl>
                   <FormMessage />
                 </FormItem>

@@ -2435,6 +2435,48 @@ The Funnel URL is public and direct callers bypass Vercel. Forwarding headers ar
 
 **Cross-refs:** D-043 (JWT auth), D-059 (refresh rotation), D-114 (NAS PROD), D-117 (Hikari sizing).
 
+### D-119 — Shared daily AI cost cap and per-call accounting
+
+**Date:** 2026-12-31
+**Status:** Active
+**Relates to:** D-034, D-052, D-063, D-096
+
+**Decision:**
+Use the existing in-memory UTC daily cost tally as a shared cap for every real Gemini generation and embedding call, including session ingestion, post-commit embedding generation, and Query Mode. Each provider invocation is accounted independently, so manual session retries contribute again. Successful responses use provider-reported token usage where available; failed requests accrue an input-token estimate because output usage is unavailable. The estimate is operational telemetry, not a billing ledger. SDK retries and OkHttp connection retries are disabled so each logical provider attempt produces at most one HTTP request; session retries remain bounded by `MAX_ATTEMPTS=4`.
+
+The cap is checked immediately before each provider request. Because check and record are separate and the tally is in memory, concurrent calls can overshoot by already admitted work, and a process restart resets the daily tally. These are accepted single-instance limitations.
+
+Task types remain excluded and pending a product decision. Decide before sending real campaign data to PROD; adding task types after real data is stored requires regenerating embeddings.
+
+**Reason:**
+The prior cap guarded queries only, while ingestion and entity embeddings also consume provider quota. One shared tally prevents later operations from starting once the configured daily limit has been reached and keeps the existing single-instance implementation.
+
+**Alternatives considered:**
+- Separate caps per use case — rejected because aggregate provider spend could exceed the intended daily limit.
+- Durable multi-instance accounting — deferred until deployment uses multiple API instances.
+
+### D-120 — Provider deadlines, cancellation, and truncation handling
+
+**Date:** 2026-12-31
+**Status:** Active
+**Relates to:** D-034, D-052, D-074, D-096
+
+**Decision:**
+Use one custom OkHttp client with a 10-second connect timeout, connection retries disabled, and automatic redirects disabled. Extraction uses a 60-second read timeout and a 130-second total deadline. Other ingestion provider calls use 30 seconds for reads and a 65-second total deadline. Query Mode uses a single 20-second deadline across question embedding and answer generation. Deadline cancellation registers and cancels the real OkHttp `Call`, including when the query runs on the bounded query executor; the thread-local operation context is cleared in `finally`.
+
+Extraction output is capped at 8192 tokens by default. Resolution, conflict detection, and query answering keep output caps of 2000, 3000, and 6000 tokens. Extraction, resolution, and conflict detection use temperature 0.1; query temperature remains unchanged. Provider max-token finish is non-retryable: ingestion stores `LLM_OUTPUT_TRUNCATED`, manual retry is denied, and query returns HTTP 502 `QUERY_OUTPUT_TRUNCATED` with user-friendly guidance.
+
+Provider failures from extraction, entity resolution, conflict detection, and diff generation propagate to the session pipeline and mark the active attempt failed. Post-commit entity embedding remains best-effort per entity; one embedding failure does not roll back a committed session.
+
+**Calibration procedure:** On synthetic data, compare structured token/cost logs by stage with the provider usage console; record differences and adjust the documented estimator before relying on the cap operationally. Keep the provider-side spend limit as the independent hard stop.
+
+**Reason:**
+Per-use-case bounds fit the approved operation budgets. Disabling implicit transport retries makes the call count observable and prevents hidden extra requests. Explicit cancellation prevents a query that already timed out at the API boundary from continuing to consume provider resources.
+
+**Alternatives considered:**
+- Let OkHttp or the SDK retry transport failures — rejected because retries would be hidden from the single attempt accounting layer.
+- Treat truncated output as retryable — rejected because retrying with unchanged limits repeats the same failure and can increase spend.
+
 ---
 
 *Entries are added as decisions are made. See PRD.md and ARCHITECTURE.md for context.*

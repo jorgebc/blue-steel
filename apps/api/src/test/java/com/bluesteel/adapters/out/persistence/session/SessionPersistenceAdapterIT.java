@@ -13,6 +13,7 @@ import com.bluesteel.domain.session.SessionStatus;
 import com.bluesteel.domain.user.User;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
+import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 import java.util.Map;
@@ -33,6 +34,7 @@ import org.springframework.jdbc.core.JdbcTemplate;
 class SessionPersistenceAdapterIT extends TestcontainersPostgresBaseIT {
 
   @Autowired private SessionPersistenceAdapter adapter;
+  @Autowired private SessionRecoveryAdapter recoveryAdapter;
   @Autowired private UserPersistenceAdapter userAdapter;
   @Autowired private CampaignPersistenceAdapter campaignAdapter;
   @Autowired private JdbcTemplate jdbcTemplate;
@@ -79,6 +81,24 @@ class SessionPersistenceAdapterIT extends TestcontainersPostgresBaseIT {
     assertThat(found.get().status()).isEqualTo(SessionStatus.PENDING);
     assertThat(found.get().failureReason()).isNull();
     assertThat(found.get().diffPayload()).isNull();
+  }
+
+  @Test
+  @DisplayName("should commit a heartbeat that prevents recovery of an active attempt")
+  void heartbeatProcessingAttempt_recentHeartbeatIsNotRecovered() {
+    UUID sessionId = UUID.randomUUID();
+    UUID attemptId = UUID.randomUUID();
+    adapter.save(Session.create(sessionId, campaignId, ownerId, Instant.now()));
+    assertThat(adapter.claimInitialAttempt(sessionId, attemptId)).isEqualTo(1);
+    jdbcTemplate.update(
+        "UPDATE sessions SET updated_at = now() - interval '11 minutes' WHERE id = ?", sessionId);
+
+    assertThat(adapter.heartbeatProcessingAttempt(sessionId, attemptId)).isEqualTo(1);
+    assertThat(recoveryAdapter.recoverTimedOutSessions(10)).isZero();
+    assertThat(adapter.findById(sessionId))
+        .get()
+        .extracting(Session::status)
+        .isEqualTo(SessionStatus.PROCESSING);
   }
 
   @Test
@@ -367,6 +387,90 @@ class SessionPersistenceAdapterIT extends TestcontainersPostgresBaseIT {
   }
 
   @Test
+  @DisplayName("should allow the third manual retry as the fourth total attempt")
+  void thirdManualRetry_claimsFourthAttempt() {
+    UUID currentAttemptId = UUID.randomUUID();
+    UUID nextAttemptId = UUID.randomUUID();
+    Session failed =
+        Session.reconstitute(
+            UUID.randomUUID(),
+            campaignId,
+            ownerId,
+            SessionStatus.FAILED,
+            null,
+            "PIPELINE_TIMEOUT",
+            null,
+            null,
+            Instant.now(),
+            Instant.now(),
+            3,
+            currentAttemptId,
+            "RECOVERY");
+    adapter.save(failed);
+
+    assertThat(
+            adapter.claimRetryAttempt(
+                failed.id(), campaignId, currentAttemptId, 3, "PIPELINE_TIMEOUT", nextAttemptId))
+        .isEqualTo(1);
+    assertThat(adapter.findById(failed.id()).orElseThrow().attemptCount()).isEqualTo(4);
+  }
+
+  @Test
+  @DisplayName("should enforce the daily submission quota atomically under concurrent requests")
+  void dailySubmissionQuota_concurrentClaimsNeverExceedLimit() throws Exception {
+    int quotaLimit = 10;
+    int requestCount = 20;
+    CountDownLatch ready = new CountDownLatch(requestCount);
+    CountDownLatch start = new CountDownLatch(1);
+    ExecutorService executor = Executors.newFixedThreadPool(requestCount);
+    try {
+      List<Future<Integer>> claims = new ArrayList<>();
+      for (int i = 0; i < requestCount; i++) {
+        claims.add(
+            executor.submit(
+                () -> {
+                  ready.countDown();
+                  start.await();
+                  return adapter.claimDailySubmissionQuota(ownerId, quotaLimit);
+                }));
+      }
+
+      ready.await();
+      start.countDown();
+      long accepted = 0;
+      for (Future<Integer> claim : claims) {
+        if (claim.get() > 0) {
+          accepted++;
+        }
+      }
+
+      assertThat(accepted).isEqualTo(quotaLimit);
+      assertThat(
+              jdbcTemplate.queryForObject(
+                  "SELECT accepted_count FROM session_submission_quotas WHERE user_id = ?",
+                  Integer.class,
+                  ownerId))
+          .isEqualTo(quotaLimit);
+    } finally {
+      executor.shutdownNow();
+    }
+  }
+
+  @Test
+  @DisplayName("should not reset the daily quota when a failed session row is deleted")
+  void dailySubmissionQuota_failedSessionDeletionDoesNotRestoreSlot() {
+    assertThat(adapter.claimDailySubmissionQuota(ownerId, 1)).isEqualTo(1);
+
+    UUID attemptId = UUID.randomUUID();
+    Session failed = failedSession(attemptId);
+    adapter.save(failed);
+    assertThat(adapter.deleteFailedSession(failed.id(), campaignId, attemptId))
+        .isEqualTo(DeleteFailedSessionResult.DELETED);
+
+    assertThat(adapter.claimDailySubmissionQuota(ownerId, 1)).isZero();
+  }
+
+  @Test
   @DisplayName(
       "should delete a failed session and its narrative when no protected references exist")
   void deleteFailedSession_noReferences_removesSessionAndNarrative() {
@@ -557,6 +661,34 @@ class SessionPersistenceAdapterIT extends TestcontainersPostgresBaseIT {
     assertThat(row.get("attempt_id")).isEqualTo(newAttemptId);
     assertThat(row.get("diff_payload")).isNull();
     assertThat(row.get("failure_reason")).isNull();
+  }
+
+  @Test
+  @DisplayName("should reject a manual retry for an output-truncated session")
+  void retryClaim_outputTruncatedFailureIsNotRetryable() {
+    Instant now = Instant.now().truncatedTo(ChronoUnit.MICROS);
+    UUID attemptId = UUID.randomUUID();
+    Session failed =
+        Session.reconstitute(
+            UUID.randomUUID(),
+            campaignId,
+            ownerId,
+            SessionStatus.FAILED,
+            null,
+            "LLM_OUTPUT_TRUNCATED",
+            null,
+            null,
+            now,
+            now,
+            1,
+            attemptId,
+            "EXTRACTION");
+    adapter.save(failed);
+
+    assertThat(
+            adapter.claimRetryAttempt(
+                failed.id(), campaignId, attemptId, 1, "LLM_OUTPUT_TRUNCATED", UUID.randomUUID()))
+        .isZero();
   }
 
   @Test

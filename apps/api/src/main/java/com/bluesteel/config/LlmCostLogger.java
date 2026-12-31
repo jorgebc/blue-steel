@@ -1,10 +1,12 @@
 package com.bluesteel.config;
 
 import com.bluesteel.application.port.out.cost.LlmCostAccountingPort;
+import com.bluesteel.domain.exception.CostCapExceededException;
 import java.time.Duration;
 import java.time.Instant;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
 
 /**
@@ -18,9 +20,20 @@ public class LlmCostLogger {
   private static final Logger log = LoggerFactory.getLogger(LlmCostLogger.class);
 
   private final LlmCostAccountingPort costAccounting;
+  private final double dailyCapUsd;
 
-  public LlmCostLogger(LlmCostAccountingPort costAccounting) {
+  public LlmCostLogger(
+      LlmCostAccountingPort costAccounting,
+      @Value("${query.cost-cap.daily-usd:1.00}") double dailyCapUsd) {
     this.costAccounting = costAccounting;
+    this.dailyCapUsd = dailyCapUsd;
+  }
+
+  /** Prevents a new provider request after the shared daily LLM cap has been reached. */
+  public void assertWithinDailyCap() {
+    if (costAccounting.currentDailyCostUsd() >= dailyCapUsd) {
+      throw new CostCapExceededException();
+    }
   }
 
   /**

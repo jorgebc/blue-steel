@@ -7,6 +7,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 import com.bluesteel.BlueSteelApplication;
+import com.bluesteel.PostgresTestImages;
 import com.bluesteel.application.model.query.Citation;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -58,7 +59,7 @@ class QueryHistoryReadFlowIT {
 
   static {
     postgres =
-        new PostgreSQLContainer<>("pgvector/pgvector:pg16")
+        new PostgreSQLContainer<>(PostgresTestImages.PGVECTOR)
             .withDatabaseName("bluesteel_test")
             .withUsername("test")
             .withPassword("test");

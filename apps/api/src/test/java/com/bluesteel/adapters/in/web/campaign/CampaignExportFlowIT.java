@@ -11,6 +11,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 import com.bluesteel.BlueSteelApplication;
+import com.bluesteel.PostgresTestImages;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import java.util.UUID;
@@ -62,7 +63,7 @@ class CampaignExportFlowIT {
 
   static {
     postgres =
-        new PostgreSQLContainer<>("pgvector/pgvector:pg16")
+        new PostgreSQLContainer<>(PostgresTestImages.PGVECTOR)
             .withDatabaseName("bluesteel_test")
             .withUsername("test")
             .withPassword("test");

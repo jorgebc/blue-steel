@@ -8,7 +8,6 @@ import static org.mockito.Mockito.when;
 import com.bluesteel.application.model.ingestion.ExtractedMention;
 import com.bluesteel.application.model.ingestion.ExtractionResult;
 import com.bluesteel.application.port.out.ingestion.NarrativeExtractionPort;
-import com.bluesteel.application.port.out.session.SessionRepository;
 import com.bluesteel.application.service.session.ExtractionPipelineService;
 import com.bluesteel.domain.session.Session;
 import com.bluesteel.domain.session.SessionStatus;
@@ -27,30 +26,29 @@ import org.mockito.junit.jupiter.MockitoExtension;
 class ExtractionPipelineServiceTest {
 
   @Mock private NarrativeExtractionPort narrativeExtractionPort;
-  @Mock private SessionRepository sessionRepository;
-
   private ExtractionPipelineService sut;
 
   @BeforeEach
   void setUp() {
-    sut = new ExtractionPipelineService(narrativeExtractionPort, sessionRepository);
+    sut = new ExtractionPipelineService(narrativeExtractionPort);
   }
 
   @Test
-  @DisplayName("should transition session to PROCESSING before calling extraction port")
+  @DisplayName("should delegate extraction for the current processing session")
   void run_onEntry_transitionsToProcessing() {
     Session session =
         Session.create(UUID.randomUUID(), UUID.randomUUID(), UUID.randomUUID(), Instant.now());
+    UUID attemptId = UUID.randomUUID();
+    session.claimInitialAttempt(attemptId);
     ExtractionResult result =
         new ExtractionResult("Header.", List.of(), List.of(), List.of(), List.of());
 
     String rawText = "Some summary text.";
-    when(narrativeExtractionPort.extract(rawText, "en")).thenReturn(result);
+    when(narrativeExtractionPort.extract(rawText, "en", session)).thenReturn(result);
 
     sut.run(session, rawText, "en");
 
-    assertThat(session.status()).isEqualTo(SessionStatus.PROCESSING);
-    verify(narrativeExtractionPort).extract(rawText, "en");
+    verify(narrativeExtractionPort).extract(rawText, "en", session);
   }
 
   @Test
@@ -58,15 +56,17 @@ class ExtractionPipelineServiceTest {
   void run_forwardsContentLanguageToPort() {
     Session session =
         Session.create(UUID.randomUUID(), UUID.randomUUID(), UUID.randomUUID(), Instant.now());
+    UUID attemptId = UUID.randomUUID();
+    session.claimInitialAttempt(attemptId);
     ExtractionResult result =
         new ExtractionResult("Header.", List.of(), List.of(), List.of(), List.of());
 
     String rawText = "Una sesión de prueba.";
-    when(narrativeExtractionPort.extract(rawText, "es")).thenReturn(result);
+    when(narrativeExtractionPort.extract(rawText, "es", session)).thenReturn(result);
 
     sut.run(session, rawText, "es");
 
-    verify(narrativeExtractionPort).extract(rawText, "es");
+    verify(narrativeExtractionPort).extract(rawText, "es", session);
   }
 
   @Test
@@ -74,17 +74,18 @@ class ExtractionPipelineServiceTest {
   void run_portThrows_rethrowsOriginalWithoutRecordingFailure() {
     Session session =
         Session.create(UUID.randomUUID(), UUID.randomUUID(), UUID.randomUUID(), Instant.now());
+    UUID attemptId = UUID.randomUUID();
+    session.claimInitialAttempt(attemptId);
     RuntimeException portError = new RuntimeException("LLM error");
     String rawText = "Some summary text.";
 
-    when(narrativeExtractionPort.extract(rawText, "en")).thenThrow(portError);
+    when(narrativeExtractionPort.extract(rawText, "en", session)).thenThrow(portError);
 
     assertThatThrownBy(() -> sut.run(session, rawText, "en")).isSameAs(portError);
 
     assertThat(session.status()).isEqualTo(SessionStatus.PROCESSING);
     assertThat(session.failureReason()).isNull();
-    verify(narrativeExtractionPort).extract(rawText, "en");
-    verify(sessionRepository).save(session);
+    verify(narrativeExtractionPort).extract(rawText, "en", session);
   }
 
   @Test
@@ -92,6 +93,8 @@ class ExtractionPipelineServiceTest {
   void run_portReturnsResult_returnsIt() {
     Session session =
         Session.create(UUID.randomUUID(), UUID.randomUUID(), UUID.randomUUID(), Instant.now());
+    UUID attemptId = UUID.randomUUID();
+    session.claimInitialAttempt(attemptId);
     ExtractionResult expected =
         new ExtractionResult(
             "The heroes entered the dungeon.",
@@ -101,11 +104,11 @@ class ExtractionPipelineServiceTest {
             List.of());
     String rawText = "The heroes entered the dungeon.";
 
-    when(narrativeExtractionPort.extract(rawText, "en")).thenReturn(expected);
+    when(narrativeExtractionPort.extract(rawText, "en", session)).thenReturn(expected);
 
     ExtractionResult result = sut.run(session, rawText, "en");
 
     assertThat(result).isEqualTo(expected);
-    verify(narrativeExtractionPort).extract(rawText, "en");
+    verify(narrativeExtractionPort).extract(rawText, "en", session);
   }
 }

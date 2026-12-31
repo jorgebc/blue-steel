@@ -5,8 +5,10 @@ import com.bluesteel.application.model.ingestion.ExtractedMention;
 import com.bluesteel.application.model.ingestion.ResolutionOutcome;
 import com.bluesteel.application.model.ingestion.ResolvedEntity;
 import com.bluesteel.application.port.out.ingestion.EntityResolutionPort;
+import com.bluesteel.application.port.out.session.SessionRepository;
 import com.bluesteel.config.LlmCostLogger;
 import com.bluesteel.domain.exception.TokenBudgetExceededException;
+import com.bluesteel.domain.session.Session;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
@@ -15,6 +17,7 @@ import org.springframework.ai.chat.client.ChatClient;
 import org.springframework.ai.chat.client.ResponseEntity;
 import org.springframework.ai.chat.metadata.Usage;
 import org.springframework.ai.chat.model.ChatResponse;
+import org.springframework.ai.google.genai.GoogleGenAiChatOptions;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Profile;
 import org.springframework.stereotype.Component;
@@ -67,27 +70,37 @@ public class SpringAiEntityResolutionAdapter implements EntityResolutionPort {
   private final ChatClient chatClient;
   private final LlmCostLogger costLogger;
   private final int maxContextTokens;
+  private final SessionRepository sessionRepository;
+  private final ProviderCallRunner callRunner;
+  private final int maxOutputTokens;
 
   public SpringAiEntityResolutionAdapter(
       ChatClient chatClient,
       LlmCostLogger costLogger,
-      @Value("${blue-steel.llm.resolution-max-tokens}") int maxContextTokens) {
+      SessionRepository sessionRepository,
+      @Value("${blue-steel.llm.resolution-max-tokens}") int maxContextTokens,
+      ProviderCallRunner callRunner,
+      @Value("${blue-steel.llm.resolution-output-max-tokens:2000}") int maxOutputTokens) {
     this.chatClient = chatClient;
     this.costLogger = costLogger;
+    this.sessionRepository = sessionRepository;
+    this.callRunner = callRunner;
+    this.maxOutputTokens = maxOutputTokens;
     this.maxContextTokens = maxContextTokens;
   }
 
   @Override
   public List<ResolvedEntity> resolve(
-      List<ExtractedMention> mentions, List<EntityContext> candidateContext) {
+      List<ExtractedMention> mentions, List<EntityContext> candidateContext, Session session) {
     List<ResolvedEntity> results = new ArrayList<>(mentions.size());
     for (ExtractedMention mention : mentions) {
-      results.add(resolveOne(mention, candidateContext));
+      results.add(resolveOne(mention, candidateContext, session));
     }
     return results;
   }
 
-  private ResolvedEntity resolveOne(ExtractedMention mention, List<EntityContext> candidates) {
+  private ResolvedEntity resolveOne(
+      ExtractedMention mention, List<EntityContext> candidates, Session session) {
     String userPrompt = buildUserPrompt(mention, candidates);
     int estimated = TokenEstimator.estimate(userPrompt);
     if (estimated > maxContextTokens) {
@@ -96,15 +109,29 @@ public class SpringAiEntityResolutionAdapter implements EntityResolutionPort {
 
     Instant start = Instant.now();
 
-    ResponseEntity<ChatResponse, EntityResolutionDecision> responseEntity =
-        GeminiQuotaExceptionMapper.execute(
-            () ->
-                chatClient
-                    .prompt()
-                    .system(SYSTEM_PROMPT)
-                    .user(userPrompt)
-                    .call()
-                    .responseEntity(EntityResolutionDecision.class));
+    SessionAttemptHeartbeat.beforeProviderCall(sessionRepository, session);
+    costLogger.assertWithinDailyCap();
+    ResponseEntity<ChatResponse, EntityResolutionDecision> responseEntity;
+    try {
+      responseEntity =
+          callRunner.ingestion(
+              () ->
+                  GeminiQuotaExceptionMapper.execute(
+                      () ->
+                          chatClient
+                              .prompt()
+                              .system(SYSTEM_PROMPT)
+                              .user(userPrompt)
+                              .options(
+                                  GoogleGenAiChatOptions.builder()
+                                      .temperature(0.1)
+                                      .maxOutputTokens(maxOutputTokens))
+                              .call()
+                              .responseEntity(EntityResolutionDecision.class)));
+    } catch (RuntimeException failure) {
+      costLogger.logLlmCall("resolution", estimated, 0, start);
+      throw failure;
+    }
 
     ChatResponse chatResponse = responseEntity.getResponse();
     EntityResolutionDecision decision = responseEntity.getEntity();

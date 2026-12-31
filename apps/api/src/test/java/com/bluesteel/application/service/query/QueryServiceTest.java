@@ -22,6 +22,7 @@ import com.bluesteel.application.port.out.cost.LlmCostAccountingPort;
 import com.bluesteel.application.port.out.embedding.EmbeddingPort;
 import com.bluesteel.application.port.out.query.QueryAnsweringPort;
 import com.bluesteel.application.port.out.query.QueryContextRetrievalPort;
+import com.bluesteel.application.port.out.query.QueryDeadlinePort;
 import com.bluesteel.application.port.out.query.QueryLogRepository;
 import com.bluesteel.domain.campaign.Campaign;
 import com.bluesteel.domain.campaign.CampaignRole;
@@ -58,6 +59,7 @@ class QueryServiceTest {
   @Mock private QueryAnsweringPort queryAnsweringPort;
   @Mock private LlmCostAccountingPort costAccountingPort;
   @Mock private QueryLogRepository queryLogRepository;
+  @Mock private QueryDeadlinePort queryDeadlinePort;
 
   private QueryService sut;
 
@@ -77,6 +79,18 @@ class QueryServiceTest {
 
   @BeforeEach
   void setUp() {
+    org.mockito.Mockito.lenient()
+        .when(queryDeadlinePort.open(1))
+        .thenReturn(
+            new QueryDeadlinePort.Operation() {
+              @Override
+              public <T> T call(java.util.function.Supplier<T> operation) {
+                return operation.get();
+              }
+
+              @Override
+              public void cancel() {}
+            });
     sut = serviceWithExecutor(ForkJoinPool.commonPool());
   }
 
@@ -90,6 +104,7 @@ class QueryServiceTest {
         costAccountingPort,
         queryLogRepository,
         executor,
+        queryDeadlinePort,
         1,
         TOP_N,
         DAILY_CAP_USD);

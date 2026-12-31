@@ -160,11 +160,31 @@ class RetrySessionServiceTest {
   }
 
   @Test
-  @DisplayName("should reject sessions that have exhausted the three-attempt limit")
+  @DisplayName("should reject sessions that have used three manual retries")
   void retry_atAttemptLimit_throwsLimitReached() {
-    givenFailed("PIPELINE_TIMEOUT", 3);
+    givenFailed("PIPELINE_TIMEOUT", 4);
 
     assertRetryPrecondition("SESSION_RETRY_LIMIT_REACHED");
+  }
+
+  @Test
+  @DisplayName("should allow the third manual retry after the initial attempt")
+  void retry_thirdManualRetry_claimsFourthTotalAttempt() {
+    givenGm();
+    when(sessionRepository.findById(SESSION_ID))
+        .thenReturn(
+            Optional.of(failedSession(CAMPAIGN_ID, "PIPELINE_TIMEOUT", 3, CURRENT_ATTEMPT_ID)));
+    when(sessionRepository.findActiveByCampaignId(CAMPAIGN_ID)).thenReturn(Optional.empty());
+    when(sessionRepository.claimRetryAttempt(
+            SESSION_ID, CAMPAIGN_ID, CURRENT_ATTEMPT_ID, 3, "PIPELINE_TIMEOUT", NEW_ATTEMPT_ID))
+        .thenReturn(1);
+
+    RetrySessionResult result = sut.retry(command());
+
+    assertThat(result.attemptCount()).isEqualTo(4);
+    verify(sessionRepository)
+        .claimRetryAttempt(
+            SESSION_ID, CAMPAIGN_ID, CURRENT_ATTEMPT_ID, 3, "PIPELINE_TIMEOUT", NEW_ATTEMPT_ID);
   }
 
   @Test

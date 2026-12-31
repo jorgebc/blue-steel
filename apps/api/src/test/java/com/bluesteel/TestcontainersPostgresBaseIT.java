@@ -36,7 +36,7 @@ public abstract class TestcontainersPostgresBaseIT {
 
   static {
     postgres =
-        new PostgreSQLContainer<>("pgvector/pgvector:pg16")
+        new PostgreSQLContainer<>(PostgresTestImages.PGVECTOR)
             .withDatabaseName("bluesteel_test")
             .withUsername("test")
             .withPassword("test");

@@ -12,6 +12,11 @@ public interface SessionRepository {
   /** Persists a new or updated session. */
   void save(Session session);
 
+  /**
+   * Atomically consumes a daily slot, returning the new count or zero when the limit is reached.
+   */
+  int claimDailySubmissionQuota(UUID ownerId, int dailyLimit);
+
   /** Atomically claims PENDING as one initial attempt. */
   int claimInitialAttempt(UUID sessionId, UUID attemptId);
 
@@ -24,8 +29,8 @@ public interface SessionRepository {
       String expectedFailureReason,
       UUID newAttemptId);
 
-  /** Fenced processing heartbeat/write for the current attempt. */
-  int saveProcessingAttempt(UUID sessionId, UUID attemptId);
+  /** Commits a fenced processing heartbeat for the current attempt in its own transaction. */
+  int heartbeatProcessingAttempt(UUID sessionId, UUID attemptId);
 
   /** Fenced draft diff write for the current attempt. */
   int saveDraftAttempt(UUID sessionId, UUID attemptId, String diffPayload);

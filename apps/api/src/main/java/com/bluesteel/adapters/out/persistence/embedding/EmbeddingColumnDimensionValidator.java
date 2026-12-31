@@ -65,7 +65,8 @@ public class EmbeddingColumnDimensionValidator implements ApplicationRunner {
       columnType = jdbcTemplate.queryForObject(COLUMN_TYPE_SQL, String.class);
     } catch (DataAccessException e) {
       log.warn(
-          "Could not read entity_embeddings.embedding column type — skipping dimension check", e);
+          "Could not read entity_embeddings.embedding column type — skipping dimension check exception_type={}",
+          e.getClass().getName());
       return;
     }
 

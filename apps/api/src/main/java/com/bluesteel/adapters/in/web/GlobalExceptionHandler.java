@@ -23,6 +23,7 @@ import com.bluesteel.domain.exception.InvalidPasswordException;
 import com.bluesteel.domain.exception.InvalidSessionStateTransitionException;
 import com.bluesteel.domain.exception.ProposalNotFoundException;
 import com.bluesteel.domain.exception.ProposalTargetNotFoundException;
+import com.bluesteel.domain.exception.QueryOutputTruncatedException;
 import com.bluesteel.domain.exception.QueryResponseParseException;
 import com.bluesteel.domain.exception.QueryTimeoutException;
 import com.bluesteel.domain.exception.RateLimitExceededException;
@@ -32,6 +33,7 @@ import com.bluesteel.domain.exception.SessionDeletePreconditionException;
 import com.bluesteel.domain.exception.SessionNotFoundException;
 import com.bluesteel.domain.exception.SessionRetryInProgressException;
 import com.bluesteel.domain.exception.SessionRetryPreconditionException;
+import com.bluesteel.domain.exception.SessionSubmissionQuotaExceededException;
 import com.bluesteel.domain.exception.SummaryTooLargeException;
 import com.bluesteel.domain.exception.TokenBudgetExceededException;
 import com.bluesteel.domain.exception.UnauthorizedException;
@@ -222,6 +224,16 @@ public class GlobalExceptionHandler {
             "QUERY_TIMEOUT", "The query timed out. Try rephrasing or narrowing your question."));
   }
 
+  /** Query generation reached its configured output-token limit. */
+  @ExceptionHandler(QueryOutputTruncatedException.class)
+  @ResponseStatus(HttpStatus.BAD_GATEWAY)
+  public ApiResponse<Void> handleQueryOutputTruncated(QueryOutputTruncatedException ex) {
+    return ApiResponse.error(
+        ApiError.of(
+            "QUERY_OUTPUT_TRUNCATED",
+            "The answer was too long to complete. Please try a shorter or more focused question."));
+  }
+
   /** Caller exceeded the per-user/per-campaign Query Mode request rate limit (D-096). */
   @ExceptionHandler(RateLimitExceededException.class)
   @ResponseStatus(HttpStatus.TOO_MANY_REQUESTS)
@@ -236,6 +248,15 @@ public class GlobalExceptionHandler {
     return ResponseEntity.status(HttpStatus.TOO_MANY_REQUESTS)
         .header("Retry-After", Long.toString(ex.retryAfterSeconds()))
         .body(ApiResponse.error(ApiError.of("AUTH_RATE_LIMITED", ex.getMessage())));
+  }
+
+  /** Caller has exhausted the per-user daily new-session quota. */
+  @ExceptionHandler(SessionSubmissionQuotaExceededException.class)
+  public ResponseEntity<ApiResponse<Void>> handleSessionSubmissionQuotaExceeded(
+      SessionSubmissionQuotaExceededException ex) {
+    return ResponseEntity.status(HttpStatus.TOO_MANY_REQUESTS)
+        .header("Retry-After", Long.toString(ex.retryAfterSeconds()))
+        .body(ApiResponse.error(ApiError.of("SESSION_DAILY_QUOTA_EXCEEDED", ex.getMessage())));
   }
 
   /** Daily LLM cost cap reached — Query Mode is temporarily unavailable (D-096). */
@@ -363,7 +384,7 @@ public class GlobalExceptionHandler {
   @ExceptionHandler(EmailDeliveryException.class)
   @ResponseStatus(HttpStatus.BAD_GATEWAY)
   public ApiResponse<Void> handleEmailDelivery(EmailDeliveryException ex) {
-    log.error("Email delivery failed", ex);
+    log.error("Email delivery failed exception_type={}", ex.getClass().getName());
     return ApiResponse.error(
         ApiError.of("EMAIL_DELIVERY_FAILED", "Could not send the email. Please try again."));
   }
@@ -371,7 +392,7 @@ public class GlobalExceptionHandler {
   @ExceptionHandler(RuntimeException.class)
   @ResponseStatus(HttpStatus.INTERNAL_SERVER_ERROR)
   public ApiResponse<Void> handleUnexpected(RuntimeException ex) {
-    log.error("Unhandled exception", ex);
+    log.error("Unhandled exception_type={}", ex.getClass().getName());
     return ApiResponse.error(ApiError.of("INTERNAL_ERROR", "An unexpected error occurred"));
   }
 }

@@ -51,7 +51,7 @@ docker compose up -d        # or: podman compose up -d
 ```
 
 Starts PostgreSQL 16 + pgvector on `localhost:5432`.
-Verify: `docker ps` shows a running `pgvector/pgvector:pg16` container.
+Verify: `docker ps` shows the pinned `pgvector/pgvector:0.8.7-pg16` image.
 
 **2. Start the backend** (from `apps/api/`)
 

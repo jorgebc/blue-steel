@@ -9,6 +9,8 @@ import com.bluesteel.application.port.out.session.NarrativeBlockRepository;
 import com.bluesteel.application.port.out.session.SessionRepository;
 import com.bluesteel.domain.campaign.Campaign;
 import com.bluesteel.domain.exception.GeminiQuotaExceededException;
+import com.bluesteel.domain.exception.LlmOutputTruncatedException;
+import com.bluesteel.domain.exception.StaleSessionAttemptException;
 import com.bluesteel.domain.session.NarrativeBlock;
 import com.bluesteel.domain.session.Session;
 import java.util.List;
@@ -36,6 +38,7 @@ public class SessionIngestionEventListener {
   private static final String DIFF_GENERATION_FAILED = "DIFF_GENERATION_FAILED";
   private static final String PIPELINE_DISPATCH_FAILED = "PIPELINE_DISPATCH_FAILED";
   private static final String GEMINI_QUOTA_EXCEEDED = "GEMINI_QUOTA_EXCEEDED";
+  private static final String LLM_OUTPUT_TRUNCATED = "LLM_OUTPUT_TRUNCATED";
 
   private final SessionRepository sessionRepository;
   private final NarrativeBlockRepository narrativeBlockRepository;
@@ -74,9 +77,16 @@ public class SessionIngestionEventListener {
             log.info("Executing pipeline thread for session {}", event.sessionId());
             try {
               runPipeline(event);
+            } catch (StaleSessionAttemptException ignored) {
+              log.debug(
+                  "Aborted stale session ingestion attempt sessionId={} attemptId={}",
+                  event.sessionId(),
+                  event.attemptId());
             } catch (Exception e) {
               log.error(
-                  "Execution failed inside pipeline thread for session {}", event.sessionId(), e);
+                  "Execution failed inside pipeline thread sessionId={} exception_type={}",
+                  event.sessionId(),
+                  e.getClass().getName());
             }
           });
     } catch (RuntimeException dispatchFailure) {
@@ -133,7 +143,10 @@ public class SessionIngestionEventListener {
                       new IllegalStateException(
                           "Campaign not found for session: " + event.sessionId()));
     } catch (Exception e) {
-      log.error("Pipeline dispatch failed before session load sessionId={}", event.sessionId(), e);
+      log.error(
+          "Pipeline dispatch failed before session load sessionId={} exception_type={}",
+          event.sessionId(),
+          e.getClass().getName());
       recordFailure(session, PIPELINE_DISPATCH_FAILED, "PIPELINE_DISPATCH", event.attemptId(), e);
       throw e;
     }
@@ -145,14 +158,20 @@ public class SessionIngestionEventListener {
       extractionResult =
           extractionPipelineService.run(session, block.rawSummaryText(), contentLanguage);
     } catch (Exception e) {
+      if (e instanceof StaleSessionAttemptException) {
+        throw e;
+      }
       recordFailure(session, EXTRACTION_FAILED, "EXTRACTION", event.attemptId(), e);
       throw e;
     }
 
     List<ResolvedEntity> resolved;
     try {
-      resolved = entityResolutionService.run(session.campaignId(), extractionResult);
+      resolved = entityResolutionService.run(session, extractionResult);
     } catch (Exception e) {
+      if (e instanceof StaleSessionAttemptException) {
+        throw e;
+      }
       recordFailure(session, ENTITY_RESOLUTION_FAILED, "ENTITY_RESOLUTION", event.attemptId(), e);
       throw e;
     }
@@ -160,9 +179,11 @@ public class SessionIngestionEventListener {
     List<ConflictWarning> conflicts;
     try {
       conflicts =
-          conflictDetectionService.run(
-              session.campaignId(), extractionResult, resolved, contentLanguage);
+          conflictDetectionService.run(session, extractionResult, resolved, contentLanguage);
     } catch (Exception e) {
+      if (e instanceof StaleSessionAttemptException) {
+        throw e;
+      }
       recordFailure(session, CONFLICT_DETECTION_FAILED, "CONFLICT_DETECTION", event.attemptId(), e);
       throw e;
     }
@@ -170,6 +191,9 @@ public class SessionIngestionEventListener {
     try {
       diffGenerationService.run(session, extractionResult, resolved, conflicts);
     } catch (Exception e) {
+      if (e instanceof StaleSessionAttemptException) {
+        throw e;
+      }
       recordFailure(session, DIFF_GENERATION_FAILED, "DIFF_GENERATION", event.attemptId(), e);
       throw e;
     }
@@ -188,17 +212,17 @@ public class SessionIngestionEventListener {
         return;
       }
       log.error(
-          "Could not dispatch session ingestion sessionId={} failureCode={}",
+          "Could not dispatch session ingestion sessionId={} failureCode={} exception_type={}",
           event.sessionId(),
           PIPELINE_DISPATCH_FAILED,
-          failure);
+          failure.getClass().getName());
     } catch (RuntimeException persistenceFailure) {
       persistenceFailure.addSuppressed(failure);
       log.error(
-          "Could not record session dispatch failure sessionId={} failureCode={}",
+          "Could not record session dispatch failure sessionId={} failureCode={} exception_type={}",
           event.sessionId(),
           PIPELINE_DISPATCH_FAILED,
-          persistenceFailure);
+          persistenceFailure.getClass().getName());
     }
   }
 
@@ -212,15 +236,14 @@ public class SessionIngestionEventListener {
     String recordedFailureCode =
         originalFailure instanceof GeminiQuotaExceededException
             ? GEMINI_QUOTA_EXCEEDED
-            : failureCode;
+            : originalFailure instanceof LlmOutputTruncatedException
+                ? LLM_OUTPUT_TRUNCATED
+                : failureCode;
+    int updated;
     try {
-      int updated =
+      updated =
           sessionRepository.saveFailureAttempt(
               session.id(), attemptId, recordedFailureCode, failureStage);
-      if (updated != 1) {
-        throw new IllegalStateException("Session failure write was stale or deleted");
-      }
-      session.markFailed(recordedFailureCode);
     } catch (Exception persistenceFailure) {
       persistenceFailure.addSuppressed(originalFailure);
       log.error(
@@ -229,15 +252,18 @@ public class SessionIngestionEventListener {
           session.id(),
           recordedFailureCode,
           originalFailure.getClass().getName(),
-          persistenceFailure.getClass().getName(),
-          persistenceFailure);
+          persistenceFailure.getClass().getName());
       throw persistenceFailure;
     }
+    if (updated != 1) {
+      throw new StaleSessionAttemptException();
+    }
+    session.markFailed(recordedFailureCode);
     log.error(
-        "Pipeline stage failed sessionId={} failureCode={}",
+        "Pipeline stage failed sessionId={} failureCode={} exception_type={}",
         session.id(),
         recordedFailureCode,
-        originalFailure);
+        originalFailure.getClass().getName());
     throw originalFailure;
   }
 }

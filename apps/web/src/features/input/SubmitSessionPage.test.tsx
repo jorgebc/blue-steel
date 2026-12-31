@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
-import { render, screen, waitFor } from '@testing-library/react'
+import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { MemoryRouter, Route, Routes } from 'react-router-dom'
 import { axe } from 'vitest-axe'
@@ -72,6 +72,33 @@ describe('SubmitSessionPage', () => {
     await waitFor(() => expect(screen.getByTestId('processing-view')).toHaveTextContent('s9'))
   })
 
+  it('accepts a summary at the 32,000-character limit', async () => {
+    let submitted: unknown
+    mockSubmit((vars) => {
+      submitted = vars
+    })
+    renderPage('editor')
+
+    const textarea = screen.getByLabelText('Session summary')
+    fireEvent.change(textarea, { target: { value: 'a'.repeat(32_000) } })
+    await userEvent.click(screen.getByRole('button', { name: /submit session/i }))
+
+    expect(submitted).toEqual({ summaryText: 'a'.repeat(32_000) })
+  })
+
+  it('rejects a summary above the 32,000-character limit', async () => {
+    const mutate = vi.fn()
+    mockSubmit(mutate)
+    renderPage('editor')
+
+    const textarea = screen.getByLabelText('Session summary')
+    fireEvent.change(textarea, { target: { value: 'a'.repeat(32_001) } })
+    await userEvent.click(screen.getByRole('button', { name: /submit session/i }))
+
+    expect(await screen.findByText(/32,000 characters or fewer/i)).toBeInTheDocument()
+    expect(mutate).not.toHaveBeenCalled()
+  })
+
   it('maps a VALIDATION_ERROR to the summary field', async () => {
     mockSubmit((_vars, opts) =>
       opts?.onError?.(
@@ -94,7 +121,8 @@ describe('SubmitSessionPage', () => {
         new ApiClientError('too large', 400, [
           {
             code: 'SUMMARY_TOO_LARGE',
-            message: 'Summary exceeds the 8000 token limit.',
+            message:
+              'Summary exceeds the configured limit of 32000 characters (approximately 8000 estimated tokens; submitted summary is estimated at 8001). Split longer notes into multiple sessions.',
             field: null,
           },
         ])
@@ -106,7 +134,9 @@ describe('SubmitSessionPage', () => {
     await userEvent.click(screen.getByRole('button', { name: /submit session/i }))
 
     await waitFor(() =>
-      expect(screen.getByRole('alert')).toHaveTextContent('Summary exceeds the 8000 token limit.')
+      expect(screen.getByRole('alert')).toHaveTextContent(
+        'Summary exceeds the configured limit of 32000 characters (approximately 8000 estimated tokens; submitted summary is estimated at 8001). Split longer notes into multiple sessions.'
+      )
     )
   })
 
