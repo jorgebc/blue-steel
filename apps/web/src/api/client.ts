@@ -13,22 +13,11 @@ export class ApiClientError extends Error {
   }
 }
 
-let envWarningEmitted = false
-
 export function apiBaseUrl(): string {
-  const url = import.meta.env.VITE_API_BASE_URL
-  if (!url) {
-    // Without this, fetch would target "undefined/api/..." and fail opaquely.
-    // Warn once per page load — every fetch hitting this is the same root cause.
-    if (!envWarningEmitted) {
-      envWarningEmitted = true
-      console.error(
-        'VITE_API_BASE_URL is not set. Copy apps/web/.env.example to apps/web/.env.local and restart `npm run dev`.'
-      )
-    }
-    return ''
-  }
-  return url
+  // Production requests stay on the frontend origin and Vercel routes /api/**
+  // to the backend configured for that project. Local Vite dev uses this value
+  // to reach the separately running Spring Boot API.
+  return import.meta.env.DEV ? (import.meta.env.VITE_API_BASE_URL ?? '') : ''
 }
 
 // Module-level state deduplicates concurrent 401 refresh attempts
