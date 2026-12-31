@@ -254,11 +254,16 @@ Configure envelopes in `application.yml`:
 ```yaml
 blue-steel:
   llm:
-    extraction-max-tokens: 4000     # input token budget for extraction
+    extraction-max-tokens: 8192     # extraction output-token cap
     resolution-max-tokens: 2000     # per entity resolution call
     conflict-max-tokens: 3000       # conflict detection call
     query-max-context-tokens: 6000  # query context assembly budget
 ```
+
+The extraction input budget is `blue-steel.ingestion.max-tokens` (default 8000). Provider read
+and total deadlines are configured separately: extraction defaults to 60s/130s; other ingestion
+provider calls default to 30s/65s. Query uses a shared 20s deadline across question embedding and
+answer generation.
 
 ---
 

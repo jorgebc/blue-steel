@@ -11,6 +11,7 @@ import com.bluesteel.application.port.out.cost.LlmCostAccountingPort;
 import com.bluesteel.application.port.out.embedding.EmbeddingPort;
 import com.bluesteel.application.port.out.query.QueryAnsweringPort;
 import com.bluesteel.application.port.out.query.QueryContextRetrievalPort;
+import com.bluesteel.application.port.out.query.QueryDeadlinePort;
 import com.bluesteel.application.port.out.query.QueryLogRepository;
 import com.bluesteel.domain.campaign.Campaign;
 import com.bluesteel.domain.exception.CostCapExceededException;
@@ -60,6 +61,7 @@ public class QueryService implements AnswerQueryUseCase {
   private final LlmCostAccountingPort costAccountingPort;
   private final QueryLogRepository queryLogRepository;
   private final Executor queryExecutor;
+  private final QueryDeadlinePort queryDeadlinePort;
   private final int timeoutSeconds;
   private final int topN;
   private final double dailyCapUsd;
@@ -73,6 +75,7 @@ public class QueryService implements AnswerQueryUseCase {
       LlmCostAccountingPort costAccountingPort,
       QueryLogRepository queryLogRepository,
       @Qualifier("queryTaskExecutor") Executor queryExecutor,
+      QueryDeadlinePort queryDeadlinePort,
       @Value("${query.timeout-seconds:20}") int timeoutSeconds,
       @Value("${query.retrieval.top-n:8}") int topN,
       @Value("${query.cost-cap.daily-usd:1.00}") double dailyCapUsd) {
@@ -84,6 +87,7 @@ public class QueryService implements AnswerQueryUseCase {
     this.costAccountingPort = costAccountingPort;
     this.queryLogRepository = queryLogRepository;
     this.queryExecutor = queryExecutor;
+    this.queryDeadlinePort = queryDeadlinePort;
     this.timeoutSeconds = timeoutSeconds;
     this.topN = topN;
     this.dailyCapUsd = dailyCapUsd;
@@ -111,41 +115,60 @@ public class QueryService implements AnswerQueryUseCase {
         throw new CostCapExceededException();
       }
 
-      float[] questionEmbedding = embeddingPort.embed(question);
-      List<EntityContext> context =
-          retrievalPort.retrieveRelevantContext(campaignId, questionEmbedding, topN);
-
-      // Answers are produced in the campaign's content language (D-103); retrieval is unaffected.
-      Campaign campaign =
-          campaignRepository
-              .findById(campaignId)
-              .orElseThrow(() -> new IllegalStateException("Campaign not found: " + campaignId));
-      String contentLanguage = campaign.contentLanguage();
-
-      // MDC is thread-local: hand the caller's context map to the pool thread so the
-      // query_answering cost-log line stays attributable (LOG-01).
+      QueryDeadlinePort.Operation deadline = queryDeadlinePort.open(timeoutSeconds);
+      long deadlineNanos = System.nanoTime() + TimeUnit.SECONDS.toNanos(timeoutSeconds);
       Map<String, String> mdc = MDC.getCopyOfContextMap();
-      CompletableFuture<QueryResponse> future =
+      CompletableFuture<float[]> embeddingFuture =
           CompletableFuture.supplyAsync(
               () -> {
                 if (mdc != null) {
                   MDC.setContextMap(mdc);
                 }
                 try {
-                  return queryAnsweringPort.answer(question, context, contentLanguage);
+                  return deadline.call(() -> embeddingPort.embed(question));
                 } finally {
                   MDC.clear();
                 }
               },
               queryExecutor);
+      CompletableFuture<?> activeFuture = embeddingFuture;
       try {
-        QueryResponse response = future.get(timeoutSeconds, TimeUnit.SECONDS);
+        float[] questionEmbedding = embeddingFuture.get(timeoutSeconds, TimeUnit.SECONDS);
+        List<EntityContext> context =
+            retrievalPort.retrieveRelevantContext(campaignId, questionEmbedding, topN);
+        Campaign campaign =
+            campaignRepository
+                .findById(campaignId)
+                .orElseThrow(() -> new IllegalStateException("Campaign not found: " + campaignId));
+        CompletableFuture<QueryResponse> future =
+            CompletableFuture.supplyAsync(
+                () -> {
+                  if (mdc != null) {
+                    MDC.setContextMap(mdc);
+                  }
+                  try {
+                    return deadline.call(
+                        () ->
+                            queryAnsweringPort.answer(
+                                question, context, campaign.contentLanguage()));
+                  } finally {
+                    MDC.clear();
+                  }
+                },
+                queryExecutor);
+        activeFuture = future;
+        long remainingNanos = deadlineNanos - System.nanoTime();
+        if (remainingNanos <= 0) {
+          throw new TimeoutException("Query deadline elapsed before answer generation");
+        }
+        QueryResponse response = future.get(remainingNanos, TimeUnit.NANOSECONDS);
         log.info("Answered query campaignId={} callerId={}", campaignId, callerId);
         QueryResponse grounded = withGroundedCitations(response, context, campaignId);
         persistLog(campaignId, callerId, question, grounded);
         return grounded;
       } catch (TimeoutException e) {
-        future.cancel(true);
+        deadline.cancel();
+        activeFuture.cancel(true);
         throw new QueryTimeoutException();
       } catch (ExecutionException e) {
         Throwable cause = e.getCause();
@@ -154,6 +177,8 @@ public class QueryService implements AnswerQueryUseCase {
         }
         throw new IllegalStateException("Query answering failed", cause);
       } catch (InterruptedException e) {
+        deadline.cancel();
+        activeFuture.cancel(true);
         Thread.currentThread().interrupt();
         throw new IllegalStateException("Query answering was interrupted", e);
       }

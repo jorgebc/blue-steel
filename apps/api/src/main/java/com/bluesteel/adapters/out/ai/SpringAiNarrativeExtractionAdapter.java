@@ -4,6 +4,7 @@ import com.bluesteel.application.model.ingestion.ExtractionResult;
 import com.bluesteel.application.port.out.ingestion.NarrativeExtractionPort;
 import com.bluesteel.application.port.out.session.SessionRepository;
 import com.bluesteel.config.LlmCostLogger;
+import com.bluesteel.domain.exception.LlmOutputTruncatedException;
 import com.bluesteel.domain.exception.TokenBudgetExceededException;
 import com.bluesteel.domain.session.Session;
 import java.time.Instant;
@@ -11,6 +12,7 @@ import org.springframework.ai.chat.client.ChatClient;
 import org.springframework.ai.chat.client.ResponseEntity;
 import org.springframework.ai.chat.metadata.Usage;
 import org.springframework.ai.chat.model.ChatResponse;
+import org.springframework.ai.google.genai.GoogleGenAiChatOptions;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Profile;
 import org.springframework.stereotype.Component;
@@ -68,17 +70,23 @@ public class SpringAiNarrativeExtractionAdapter implements NarrativeExtractionPo
   private final ChatClient chatClient;
   private final LlmCostLogger costLogger;
   private final int maxContextTokens;
+  private final int maxOutputTokens;
+  private final ProviderCallRunner callRunner;
   private final SessionRepository sessionRepository;
 
   public SpringAiNarrativeExtractionAdapter(
       ChatClient chatClient,
       LlmCostLogger costLogger,
       SessionRepository sessionRepository,
-      @Value("${blue-steel.ingestion.max-tokens:8000}") int maxContextTokens) {
+      @Value("${blue-steel.ingestion.max-tokens:8000}") int maxContextTokens,
+      @Value("${blue-steel.llm.extraction-max-tokens:8192}") int maxOutputTokens,
+      ProviderCallRunner callRunner) {
     this.chatClient = chatClient;
     this.costLogger = costLogger;
     this.sessionRepository = sessionRepository;
     this.maxContextTokens = maxContextTokens;
+    this.maxOutputTokens = maxOutputTokens;
+    this.callRunner = callRunner;
   }
 
   @Override
@@ -97,15 +105,28 @@ public class SpringAiNarrativeExtractionAdapter implements NarrativeExtractionPo
             + ".";
     String userMessage = "<session_summary>\n" + rawSummaryText + "\n</session_summary>";
     SessionAttemptHeartbeat.beforeProviderCall(sessionRepository, session);
-    ResponseEntity<ChatResponse, ExtractionResult> responseEntity =
-        GeminiQuotaExceptionMapper.execute(
-            () ->
-                chatClient
-                    .prompt()
-                    .system(systemPrompt)
-                    .user(userMessage)
-                    .call()
-                    .responseEntity(ExtractionResult.class));
+    costLogger.assertWithinDailyCap();
+    ResponseEntity<ChatResponse, ExtractionResult> responseEntity;
+    try {
+      responseEntity =
+          callRunner.extraction(
+              () ->
+                  GeminiQuotaExceptionMapper.execute(
+                      () ->
+                          chatClient
+                              .prompt()
+                              .system(systemPrompt)
+                              .user(userMessage)
+                              .options(
+                                  GoogleGenAiChatOptions.builder()
+                                      .temperature(0.1)
+                                      .maxOutputTokens(maxOutputTokens))
+                              .call()
+                              .responseEntity(ExtractionResult.class)));
+    } catch (RuntimeException failure) {
+      costLogger.logLlmCall("extraction", estimated, 0, start);
+      throw failure;
+    }
 
     ChatResponse chatResponse = responseEntity.getResponse();
     ExtractionResult result = responseEntity.getEntity();
@@ -125,6 +146,12 @@ public class SpringAiNarrativeExtractionAdapter implements NarrativeExtractionPo
     }
 
     costLogger.logLlmCall("extraction", tokensIn, tokensOut, start);
+    if (chatResponse != null
+        && chatResponse.getResult() != null
+        && "MAX_TOKENS"
+            .equalsIgnoreCase(chatResponse.getResult().getMetadata().getFinishReason())) {
+      throw new LlmOutputTruncatedException();
+    }
     return result;
   }
 }

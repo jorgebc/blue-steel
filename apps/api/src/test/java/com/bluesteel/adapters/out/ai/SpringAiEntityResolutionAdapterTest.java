@@ -57,7 +57,14 @@ class SpringAiEntityResolutionAdapterTest {
     lenient()
         .when(sessionRepository.heartbeatProcessingAttempt(session.id(), session.attemptId()))
         .thenReturn(1);
-    adapter = new SpringAiEntityResolutionAdapter(chatClient, costLogger, sessionRepository, 100);
+    adapter =
+        new SpringAiEntityResolutionAdapter(
+            chatClient,
+            costLogger,
+            sessionRepository,
+            100,
+            new ProviderCallRunner(60, 130, 30, 65),
+            2000);
   }
 
   @Test

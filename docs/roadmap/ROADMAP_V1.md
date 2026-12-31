@@ -1674,7 +1674,7 @@ npx shadcn@latest add button input label form card
 **Scope (in):**
 - `apps/api/src/main/java/com/bluesteel/adapters/out/ai/AiConfig.java` (**edit**, F2.2.8) — add `@Bean @Profile("llm-real")` `ChatClient` built from the auto-configured Gemini `ChatModel` (`ChatClient.create(chatModel)`); Javadoc notes the adapter is `@Profile("llm-real | llm-ollama")` so exactly one `ChatClient` bean must be active per profile (Ollama's bean is F2.12).
 - `apps/api/src/main/resources/application-llm-real.properties` (**new**) — `spring.ai.google.genai.api-key=${GEMINI_API_KEY}`, `spring.ai.google.genai.chat.options.model=gemini-2.5-flash`, `spring.ai.google.genai.embedding.options.model=gemini-embedding-001` (one key serves chat + embeddings under `llm-real`).
-- `apps/api/src/main/resources/application.properties` (**edit**) — add `blue-steel.llm.extraction-max-tokens=${BLUE_STEEL_LLM_EXTRACTION_MAX_TOKENS:4000}` (D-034 envelope); `.env.example` (**edit**) — mirror the new var.
+- Historical F2.2.3 input-envelope plan: current input budgeting is `blue-steel.ingestion.max-tokens` (8000); current extraction output cap is `blue-steel.llm.extraction-max-tokens` (8192). See D-120 and `PRODUCTION_ENV.md` for current runtime settings.
 - `apps/api/src/test/java/com/bluesteel/adapters/out/ai/AiConfigTest.java` — unit test: the bean method returns a non-null `ChatClient` given a mock `ChatModel` (no Spring context start, no API key).
 
 **Scope (out):** Ollama beans + dimension override (F2.12); the real Gemini `EmbeddingModel` bean (F2.5/F2.6); adapter logic (F2.4.3).
@@ -1688,7 +1688,7 @@ npx shadcn@latest add button input label form card
 **Goal:** Replace the F2.2.3 stub with the real LLM-call-1 implementation: provider-neutral `ChatClient`, structured output, token-budget guard, and cost logging (D-005, D-034, D-072).
 
 **Scope (in):**
-- `apps/api/src/main/java/com/bluesteel/adapters/out/ai/SpringAiNarrativeExtractionAdapter.java` (**replace the stub body**, F2.2.3) — `@Component @Profile("llm-real | llm-ollama")`; inject `ChatClient` + `LlmCostLogger`; `@Value("${blue-steel.llm.extraction-max-tokens}")`; `TokenEstimator.estimate(rawSummaryText) > max` → throw `TokenBudgetExceededException` before any call; `chatClient.prompt().system(<extraction prompt incl. 1–3 sentence narrative-header instruction, D-005>).user(rawSummaryText).call()`; read `ChatResponse` usage metadata for `tokens_in`/`tokens_out`, then `.entity(ExtractionResult.class)`; `LlmCostLogger.logLlmCall("extraction", …)`; let an `.entity()` parse failure propagate (the service maps it to `failed`); never log raw response (LOG-01).
+- `apps/api/src/main/java/com/bluesteel/adapters/out/ai/SpringAiNarrativeExtractionAdapter.java` (**replace the stub body**, F2.2.3) — current implementation checks `blue-steel.ingestion.max-tokens` (input, default 8000), applies `blue-steel.llm.extraction-max-tokens` (output, default 8192), logs token usage, detects max-token truncation, and propagates provider failures to session failure handling. See D-120.
 - `apps/api/src/test/java/com/bluesteel/adapters/out/ai/SpringAiNarrativeExtractionAdapterTest.java` — asserts `TokenBudgetExceededException` on oversize input (no `ChatClient` invocation); happy path via a stubbed `ChatClient` fluent chain returning a canned `ExtractionResult`.
 
 **Scope (out):** The `ChatClient` bean (F2.4.2); session transitions / MDC (F2.4.5); resolution adapter (F2.5).

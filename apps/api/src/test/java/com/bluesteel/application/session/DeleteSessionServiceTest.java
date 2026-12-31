@@ -125,6 +125,36 @@ class DeleteSessionServiceTest {
         .isInstanceOf(SessionDeleteBlockedException.class);
   }
 
+  @Test
+  @DisplayName("should allow deleting a session failed by output truncation")
+  void delete_outputTruncatedSession_succeedsWhenUnreferenced() {
+    when(membershipPort.resolveRole(CAMPAIGN_ID, CALLER_ID))
+        .thenReturn(Optional.of(CampaignRole.GM));
+    Session failed = failedSession();
+    failed =
+        Session.reconstitute(
+            failed.id(),
+            failed.campaignId(),
+            failed.ownerId(),
+            failed.status(),
+            failed.sequenceNumber(),
+            "LLM_OUTPUT_TRUNCATED",
+            failed.diffPayload(),
+            null,
+            failed.createdAt(),
+            failed.updatedAt(),
+            failed.attemptCount(),
+            failed.attemptId(),
+            failed.failureStage());
+    when(sessionRepository.findById(SESSION_ID)).thenReturn(Optional.of(failed));
+    when(sessionRepository.deleteFailedSession(SESSION_ID, CAMPAIGN_ID, ATTEMPT_ID))
+        .thenReturn(DeleteFailedSessionResult.DELETED);
+
+    sut.delete(SESSION_ID, CALLER_ID, CAMPAIGN_ID);
+
+    verify(sessionRepository).deleteFailedSession(SESSION_ID, CAMPAIGN_ID, ATTEMPT_ID);
+  }
+
   private Session failedSession() {
     Session session =
         Session.reconstitute(

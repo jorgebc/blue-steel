@@ -664,6 +664,34 @@ class SessionPersistenceAdapterIT extends TestcontainersPostgresBaseIT {
   }
 
   @Test
+  @DisplayName("should reject a manual retry for an output-truncated session")
+  void retryClaim_outputTruncatedFailureIsNotRetryable() {
+    Instant now = Instant.now().truncatedTo(ChronoUnit.MICROS);
+    UUID attemptId = UUID.randomUUID();
+    Session failed =
+        Session.reconstitute(
+            UUID.randomUUID(),
+            campaignId,
+            ownerId,
+            SessionStatus.FAILED,
+            null,
+            "LLM_OUTPUT_TRUNCATED",
+            null,
+            null,
+            now,
+            now,
+            1,
+            attemptId,
+            "EXTRACTION");
+    adapter.save(failed);
+
+    assertThat(
+            adapter.claimRetryAttempt(
+                failed.id(), campaignId, attemptId, 1, "LLM_OUTPUT_TRUNCATED", UUID.randomUUID()))
+        .isZero();
+  }
+
+  @Test
   @DisplayName("should map an active-session conflict against concurrent retry to an index race")
   void retryClaim_activeSessionRace_hasExactlyOneWinner() throws Exception {
     Instant now = Instant.now().truncatedTo(ChronoUnit.MICROS);

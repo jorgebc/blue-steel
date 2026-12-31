@@ -27,7 +27,7 @@ interface SessionJpaRepository extends JpaRepository<SessionJpaEntity, UUID> {
               + "AND attempt_id IS NOT DISTINCT FROM :expectedAttemptId "
               + "AND attempt_count=:expectedAttemptCount AND attempt_count < 4 "
               + "AND failure_reason IS NOT DISTINCT FROM :expectedFailureReason "
-              + "AND (failure_reason IS NULL OR failure_reason NOT IN ('INVALID_INPUT','CONFIGURATION_ERROR'))",
+              + "AND (failure_reason IS NULL OR failure_reason NOT IN ('INVALID_INPUT','CONFIGURATION_ERROR','LLM_OUTPUT_TRUNCATED'))",
       nativeQuery = true)
   int claimRetryAttempt(
       @Param("sessionId") UUID sessionId,

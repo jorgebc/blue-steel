@@ -54,7 +54,14 @@ class SpringAiConflictDetectionAdapterTest {
     lenient()
         .when(sessionRepository.heartbeatProcessingAttempt(session.id(), session.attemptId()))
         .thenReturn(1);
-    adapter = new SpringAiConflictDetectionAdapter(chatClient, costLogger, sessionRepository, 100);
+    adapter =
+        new SpringAiConflictDetectionAdapter(
+            chatClient,
+            costLogger,
+            sessionRepository,
+            100,
+            new ProviderCallRunner(60, 130, 30, 65),
+            3000);
   }
 
   @Test

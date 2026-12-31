@@ -7,6 +7,7 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import com.bluesteel.application.port.out.session.SessionRepository;
+import com.bluesteel.config.LlmCostLogger;
 import com.bluesteel.domain.exception.StaleSessionAttemptException;
 import com.bluesteel.domain.session.Session;
 import java.time.Instant;
@@ -25,6 +26,7 @@ class SpringAiEmbeddingAdapterTest {
 
   @Mock private EmbeddingModel embeddingModel;
   @Mock private SessionRepository sessionRepository;
+  @Mock private LlmCostLogger costLogger;
 
   private SpringAiEmbeddingAdapter adapter;
   private Session session;
@@ -37,7 +39,9 @@ class SpringAiEmbeddingAdapterTest {
     lenient()
         .when(sessionRepository.heartbeatProcessingAttempt(session.id(), session.attemptId()))
         .thenReturn(1);
-    adapter = new SpringAiEmbeddingAdapter(embeddingModel, sessionRepository);
+    adapter =
+        new SpringAiEmbeddingAdapter(
+            embeddingModel, sessionRepository, costLogger, new ProviderCallRunner(60, 130, 30, 65));
   }
 
   @Test

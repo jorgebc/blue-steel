@@ -1,8 +1,11 @@
 package com.bluesteel.adapters.out.ai;
 
 import com.google.genai.Client;
+import com.google.genai.types.ClientOptions;
 import com.google.genai.types.HttpOptions;
 import com.google.genai.types.HttpRetryOptions;
+import java.time.Duration;
+import okhttp3.OkHttpClient;
 import org.springframework.ai.chat.client.ChatClient;
 import org.springframework.ai.chat.model.ChatModel;
 import org.springframework.ai.embedding.EmbeddingModel;
@@ -10,6 +13,7 @@ import org.springframework.ai.google.genai.embedding.GoogleGenAiEmbeddingConnect
 import org.springframework.ai.model.google.genai.autoconfigure.chat.GoogleGenAiConnectionProperties;
 import org.springframework.ai.model.google.genai.autoconfigure.embedding.GoogleGenAiEmbeddingConnectionProperties;
 import org.springframework.ai.ollama.OllamaEmbeddingModel;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnMissingBean;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
@@ -45,16 +49,58 @@ public class AiConfig {
   @Bean(destroyMethod = "close")
   @Profile("llm-real")
   @ConditionalOnMissingBean(Client.class)
-  public Client googleGenAiClient(GoogleGenAiConnectionProperties connectionProperties) {
+  public Client googleGenAiClient(
+      GoogleGenAiConnectionProperties connectionProperties,
+      @Value("${blue-steel.llm.connect-timeout-seconds:10}") int connectTimeoutSeconds,
+      @Value("${blue-steel.llm.extraction-timeout-seconds:130}") int extractionTimeoutSeconds,
+      @Value("${blue-steel.llm.ingestion-timeout-seconds:65}") int ingestionTimeoutSeconds) {
+    int maximumCallTimeoutSeconds = Math.max(extractionTimeoutSeconds, ingestionTimeoutSeconds);
     HttpOptions httpOptions =
         HttpOptions.builder()
             .apiVersion("v1beta")
+            .timeout(Math.multiplyExact(maximumCallTimeoutSeconds, 1000))
             .retryOptions(HttpRetryOptions.builder().attempts(1).build())
             .build();
     return Client.builder()
         .apiKey(connectionProperties.getApiKey())
+        .clientOptions(
+            ClientOptions.builder()
+                .customHttpClient(
+                    createProviderHttpClient(connectTimeoutSeconds, maximumCallTimeoutSeconds))
+                .build())
         .httpOptions(httpOptions)
         .build();
+  }
+
+  static OkHttpClient createProviderHttpClient() {
+    return createProviderHttpClient(10, 130);
+  }
+
+  private static OkHttpClient createProviderHttpClient(
+      int connectTimeoutSeconds, int maximumCallTimeoutSeconds) {
+    return new OkHttpClient.Builder()
+        .connectTimeout(Duration.ofSeconds(connectTimeoutSeconds))
+        .readTimeout(Duration.ofSeconds(60))
+        .callTimeout(Duration.ofSeconds(maximumCallTimeoutSeconds))
+        .retryOnConnectionFailure(false)
+        .followRedirects(false)
+        .followSslRedirects(false)
+        .addInterceptor(new ProviderDeadlineInterceptor())
+        .build();
+  }
+
+  @Bean
+  public ProviderCallRunner providerCallRunner(
+      @Value("${blue-steel.llm.extraction-read-timeout-seconds:60}")
+          int extractionReadTimeoutSeconds,
+      @Value("${blue-steel.llm.extraction-timeout-seconds:130}") int extractionTimeoutSeconds,
+      @Value("${blue-steel.llm.ingestion-read-timeout-seconds:30}") int ingestionReadTimeoutSeconds,
+      @Value("${blue-steel.llm.ingestion-timeout-seconds:65}") int ingestionTimeoutSeconds) {
+    return new ProviderCallRunner(
+        extractionReadTimeoutSeconds,
+        extractionTimeoutSeconds,
+        ingestionReadTimeoutSeconds,
+        ingestionTimeoutSeconds);
   }
 
   @Bean

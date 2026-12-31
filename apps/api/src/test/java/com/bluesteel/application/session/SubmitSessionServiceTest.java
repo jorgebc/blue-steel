@@ -188,6 +188,21 @@ class SubmitSessionServiceTest {
   }
 
   @Test
+  @DisplayName("should accept a shorter session after a previous session failed output truncation")
+  void submit_shorterSummaryAfterTruncatedFailure_isAccepted() {
+    when(membershipPort.resolveRole(CAMPAIGN_ID, CALLER_ID))
+        .thenReturn(Optional.of(CampaignRole.GM));
+    when(sessionRepository.findActiveByCampaignId(CAMPAIGN_ID)).thenReturn(Optional.empty());
+    when(sessionRepository.claimDailySubmissionQuota(CALLER_ID, DAILY_LIMIT)).thenReturn(2);
+
+    SubmitSessionResult result =
+        sut.submit(new SubmitSessionCommand(CALLER_ID, CAMPAIGN_ID, "A shorter revised summary."));
+
+    assertThat(result.status()).isEqualTo(SessionStatus.PENDING);
+    verify(sessionRepository).save(any(Session.class));
+  }
+
+  @Test
   @DisplayName("should accept submission when the quota claim returns its current count")
   void submit_quotaClaimReturnsCount_savesAndPublishesEvent() {
     when(membershipPort.resolveRole(CAMPAIGN_ID, CALLER_ID))

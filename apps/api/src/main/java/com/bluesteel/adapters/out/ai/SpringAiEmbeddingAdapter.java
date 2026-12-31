@@ -2,7 +2,9 @@ package com.bluesteel.adapters.out.ai;
 
 import com.bluesteel.application.port.out.embedding.EmbeddingPort;
 import com.bluesteel.application.port.out.session.SessionRepository;
+import com.bluesteel.config.LlmCostLogger;
 import com.bluesteel.domain.session.Session;
+import java.time.Instant;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.ai.embedding.EmbeddingModel;
@@ -23,18 +25,33 @@ public class SpringAiEmbeddingAdapter implements EmbeddingPort {
 
   private final EmbeddingModel embeddingModel;
   private final SessionRepository sessionRepository;
+  private final LlmCostLogger costLogger;
+  private final ProviderCallRunner callRunner;
 
   public SpringAiEmbeddingAdapter(
-      EmbeddingModel embeddingModel, SessionRepository sessionRepository) {
+      EmbeddingModel embeddingModel,
+      SessionRepository sessionRepository,
+      LlmCostLogger costLogger,
+      ProviderCallRunner callRunner) {
     this.embeddingModel = embeddingModel;
     this.sessionRepository = sessionRepository;
+    this.costLogger = costLogger;
+    this.callRunner = callRunner;
   }
 
   @Override
   public float[] embed(String content) {
+    costLogger.assertWithinDailyCap();
+    Instant started = Instant.now();
+    int inputTokens = TokenEstimator.estimate(content);
     try {
-      return GeminiQuotaExceptionMapper.execute(() -> embeddingModel.embed(content));
+      float[] vector =
+          callRunner.ingestionIfUnbounded(
+              () -> GeminiQuotaExceptionMapper.execute(() -> embeddingModel.embed(content)));
+      costLogger.logLlmCall("embedding", inputTokens, 0, started);
+      return vector;
     } catch (Exception e) {
+      costLogger.logLlmCall("embedding", inputTokens, 0, started);
       log.error(
           "Embedding generation failed content_length={} exception_type={}",
           content.length(),

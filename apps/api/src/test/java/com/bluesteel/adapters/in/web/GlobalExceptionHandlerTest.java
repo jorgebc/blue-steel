@@ -8,6 +8,7 @@ import ch.qos.logback.classic.spi.ILoggingEvent;
 import ch.qos.logback.core.read.ListAppender;
 import com.bluesteel.domain.exception.EmailDeliveryException;
 import com.bluesteel.domain.exception.GeminiQuotaExceededException;
+import com.bluesteel.domain.exception.QueryOutputTruncatedException;
 import com.bluesteel.domain.exception.SessionSubmissionQuotaExceededException;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -57,6 +58,25 @@ class GlobalExceptionHandlerTest {
             ApiError.of(
                 "SESSION_DAILY_QUOTA_EXCEEDED",
                 "The daily limit of 10 new sessions has been reached"));
+  }
+
+  @Test
+  @DisplayName("should return a user-friendly 502 for truncated query output")
+  void handleQueryOutputTruncated_returnsDedicatedGatewayError() throws NoSuchMethodException {
+    ApiResponse<Void> response =
+        handler.handleQueryOutputTruncated(new QueryOutputTruncatedException());
+
+    assertThat(response.errors())
+        .containsExactly(
+            ApiError.of(
+                "QUERY_OUTPUT_TRUNCATED",
+                "The answer was too long to complete. Please try a shorter or more focused question."));
+    assertThat(
+            GlobalExceptionHandler.class
+                .getMethod("handleQueryOutputTruncated", QueryOutputTruncatedException.class)
+                .getAnnotation(ResponseStatus.class)
+                .value())
+        .isEqualTo(HttpStatus.BAD_GATEWAY);
   }
 
   @Test

@@ -275,7 +275,7 @@ Spring Data JPA test slice (`@DataJpaTest` or `@SpringBootTest` with Testcontain
 class ActorPersistenceAdapterTest {
 
     @Container
-    static PostgreSQLContainer<?> postgres = new PostgreSQLContainer<>("pgvector/pgvector:pg16")
+    static PostgreSQLContainer<?> postgres = new PostgreSQLContainer<>(PostgresTestImages.PGVECTOR)
         .withDatabaseName("bluesteel_test");
 
     @DynamicPropertySource
@@ -287,8 +287,9 @@ class ActorPersistenceAdapterTest {
 }
 ```
 
-**Note:** Use the `pgvector/pgvector:pg16` Docker image (not plain PostgreSQL) — it includes the
-pgvector extension required for similarity search columns and queries.
+**Note:** Use the shared `PostgresTestImages.PGVECTOR` reference (currently pinned to
+`pgvector/pgvector:0.8.7-pg16` by digest), not plain PostgreSQL. It includes the pgvector
+extension required for similarity search columns and queries.
 
 **Test isolation between test methods:** Without explicit cleanup, tests that persist data share
 state within a single test run. Choose one strategy per test class and apply it consistently:

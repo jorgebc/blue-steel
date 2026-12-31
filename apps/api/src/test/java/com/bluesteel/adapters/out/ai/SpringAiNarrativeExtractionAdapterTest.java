@@ -13,6 +13,7 @@ import com.bluesteel.application.model.ingestion.ExtractedMention;
 import com.bluesteel.application.model.ingestion.ExtractionResult;
 import com.bluesteel.application.port.out.session.SessionRepository;
 import com.bluesteel.config.LlmCostLogger;
+import com.bluesteel.domain.exception.LlmOutputTruncatedException;
 import com.bluesteel.domain.exception.StaleSessionAttemptException;
 import com.bluesteel.domain.exception.TokenBudgetExceededException;
 import com.bluesteel.domain.session.Session;
@@ -54,7 +55,13 @@ class SpringAiNarrativeExtractionAdapterTest {
         .when(sessionRepository.heartbeatProcessingAttempt(session.id(), session.attemptId()))
         .thenReturn(1);
     adapter =
-        new SpringAiNarrativeExtractionAdapter(chatClient, costLogger, sessionRepository, 100);
+        new SpringAiNarrativeExtractionAdapter(
+            chatClient,
+            costLogger,
+            sessionRepository,
+            100,
+            8192,
+            new ProviderCallRunner(60, 130, 30, 65));
   }
 
   @Test
@@ -69,6 +76,40 @@ class SpringAiNarrativeExtractionAdapterTest {
         .hasMessageContaining("tokens");
 
     verify(chatClient, never()).prompt();
+  }
+
+  @Test
+  @DisplayName("should classify provider max-token finish as a non-retryable truncation")
+  void extract_maxTokensFinish_throwsTruncationException() {
+    ChatClientRequestSpec requestSpec = mock(ChatClientRequestSpec.class, Answers.RETURNS_SELF);
+    CallResponseSpec callSpec = mock(CallResponseSpec.class);
+    ChatResponse chatResponse = mock(ChatResponse.class, Answers.RETURNS_DEEP_STUBS);
+    when(chatResponse.getResult().getMetadata().getFinishReason()).thenReturn("MAX_TOKENS");
+    when(chatResponse.getMetadata().getUsage().getPromptTokens()).thenReturn(30);
+    when(chatResponse.getMetadata().getUsage().getCompletionTokens()).thenReturn(8192);
+    ExtractionResult empty =
+        new ExtractionResult("header", List.of(), List.of(), List.of(), List.of());
+    when(chatClient.prompt()).thenReturn(requestSpec);
+    when(requestSpec.call()).thenReturn(callSpec);
+    when(callSpec.responseEntity(ExtractionResult.class))
+        .thenReturn(new ResponseEntity<>(chatResponse, empty));
+
+    assertThatThrownBy(() -> adapter.extract("short summary", "en", session))
+        .isInstanceOf(LlmOutputTruncatedException.class);
+    ArgumentCaptor<String> stageCaptor = ArgumentCaptor.forClass(String.class);
+    ArgumentCaptor<Integer> inputCaptor = ArgumentCaptor.forClass(Integer.class);
+    ArgumentCaptor<Integer> outputCaptor = ArgumentCaptor.forClass(Integer.class);
+    ArgumentCaptor<Instant> startCaptor = ArgumentCaptor.forClass(Instant.class);
+    verify(costLogger)
+        .logLlmCall(
+            stageCaptor.capture(),
+            inputCaptor.capture(),
+            outputCaptor.capture(),
+            startCaptor.capture());
+    assertThat(stageCaptor.getValue()).isEqualTo("extraction");
+    assertThat(inputCaptor.getValue()).isEqualTo(30);
+    assertThat(outputCaptor.getValue()).isEqualTo(8192);
+    assertThat(startCaptor.getValue()).isNotNull();
   }
 
   @Test
@@ -227,14 +268,25 @@ class SpringAiNarrativeExtractionAdapterTest {
     Value valueAnnotation =
         SpringAiNarrativeExtractionAdapter.class
             .getConstructor(
-                ChatClient.class, LlmCostLogger.class, SessionRepository.class, int.class)
+                ChatClient.class,
+                LlmCostLogger.class,
+                SessionRepository.class,
+                int.class,
+                int.class,
+                ProviderCallRunner.class)
             .getParameters()[3]
             .getAnnotation(Value.class);
     assertThat(valueAnnotation).isNotNull();
     assertThat(valueAnnotation.value()).isEqualTo("${blue-steel.ingestion.max-tokens:8000}");
 
     SpringAiNarrativeExtractionAdapter ingestionBudgetAdapter =
-        new SpringAiNarrativeExtractionAdapter(chatClient, costLogger, sessionRepository, 8000);
+        new SpringAiNarrativeExtractionAdapter(
+            chatClient,
+            costLogger,
+            sessionRepository,
+            8000,
+            8192,
+            new ProviderCallRunner(60, 130, 30, 65));
     String summary = "a".repeat(32_000);
     ChatClientRequestSpec requestSpec = mock(ChatClientRequestSpec.class, Answers.RETURNS_SELF);
     CallResponseSpec callSpec = mock(CallResponseSpec.class);

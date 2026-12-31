@@ -23,6 +23,7 @@ import com.bluesteel.domain.exception.InvalidPasswordException;
 import com.bluesteel.domain.exception.InvalidSessionStateTransitionException;
 import com.bluesteel.domain.exception.ProposalNotFoundException;
 import com.bluesteel.domain.exception.ProposalTargetNotFoundException;
+import com.bluesteel.domain.exception.QueryOutputTruncatedException;
 import com.bluesteel.domain.exception.QueryResponseParseException;
 import com.bluesteel.domain.exception.QueryTimeoutException;
 import com.bluesteel.domain.exception.RateLimitExceededException;
@@ -221,6 +222,16 @@ public class GlobalExceptionHandler {
     return ApiResponse.error(
         ApiError.of(
             "QUERY_TIMEOUT", "The query timed out. Try rephrasing or narrowing your question."));
+  }
+
+  /** Query generation reached its configured output-token limit. */
+  @ExceptionHandler(QueryOutputTruncatedException.class)
+  @ResponseStatus(HttpStatus.BAD_GATEWAY)
+  public ApiResponse<Void> handleQueryOutputTruncated(QueryOutputTruncatedException ex) {
+    return ApiResponse.error(
+        ApiError.of(
+            "QUERY_OUTPUT_TRUNCATED",
+            "The answer was too long to complete. Please try a shorter or more focused question."));
   }
 
   /** Caller exceeded the per-user/per-campaign Query Mode request rate limit (D-096). */

@@ -613,6 +613,8 @@ Query (user question, free text)
 
 **Cost note:** Query Mode makes exactly one LLM call per query. Context is bounded by the pgvector retrieval result set (top-N chunks, configurable) and a token envelope applied before the call.
 
+The 20-second query deadline covers question embedding and answer generation as one operation. When it expires, the application cancels the active OkHttp call, including calls running on the query executor. The API returns `504 QUERY_TIMEOUT`.
+
 **Content language:** The answer is produced in the campaign's immutable content language (EN/ES), loaded from the campaign and appended as a language instruction to the answering prompt (`PromptLanguage` → `QueryPromptAssembler`). Embedding and pgvector retrieval are language-independent — the embedding models are multilingual and consistency is guaranteed by the per-campaign constraint, not by tagging vectors (D-099, D-103).
 
 ### 6.5 Cost Governance
@@ -622,12 +624,20 @@ Cost is controlled at five levels:
 | Level | Mechanism |
 |---|---|
 | **Provider level** | Hard monthly spend cap configured in the Google AI Studio / Gemini console — non-negotiable before first production call |
-| **App-level guards** | Query Mode per-(user, campaign) request rate limit (`429 QUERY_RATE_LIMITED`) and daily LLM spend cap (`503 QUERY_COST_CAP`) — early, attributable backpressure before the provider cap (D-096; config in §7.10) |
+| **App-level guards** | Query Mode per-(user, campaign) request rate limit (`429 QUERY_RATE_LIMITED`) and a shared daily AI spend cap (`503 QUERY_COST_CAP`) checked before generation and embedding calls across query, ingestion, and post-commit embedding work (D-096, D-119) |
 | **Pre-call estimation** | Token count estimated before every LLM call; call rejected if it exceeds configured envelope |
 | **Context bounding** | pgvector similarity search scopes LLM context to relevant chunks only — prevents context growth with campaign size |
-| **Usage logging** | Every LLM call logged: tokens in, tokens out, estimated cost, session, user, pipeline stage |
+| **Usage logging** | Every generation and embedding attempt logged by stage with token counts and estimated cost; provider usage is used when available, and failed requests accrue estimated input cost (D-119) |
 
-Usage logs are queryable. Cost per campaign, per session, and per pipeline stage is observable from day one.
+The estimate must be calibrated against the provider usage console on synthetic data. It is not a billing ledger. The in-memory tally resets on restart and concurrent calls may overshoot by already admitted work; the independent provider spend limit remains required.
+
+**Output and failure handling (D-120):** extraction is capped at 8192 output tokens; resolution, conflict detection, and query answering are capped at 2000, 3000, and 6000. A provider `MAX_TOKENS` finish is surfaced as non-retryable `LLM_OUTPUT_TRUNCATED` for ingestion. The session pipeline records the failure and propagates it; a manual retry is rejected. Query output truncation returns `502 QUERY_OUTPUT_TRUNCATED`. The thread-local provider operation context is always cleared in `finally`.
+
+**Provider deadlines (D-120):** the shared OkHttp client uses a 10-second connect timeout, disables connection retries and redirects, and applies per-operation read and total deadlines. Extraction uses 60-second reads and 130 seconds total; other ingestion calls use 30 seconds and 65 seconds total. Query uses a single 20-second operation deadline covering question embedding and answering. A deadline cancels the registered OkHttp call itself.
+
+**Recovery and shutdown:** ingestion provider exceptions propagate through the stage boundary and are persisted as a failed session attempt. `LLM_OUTPUT_TRUNCATED` is excluded from both the application retry policy and the SQL retry claim. Failed sessions can still be deleted, and the campaign may accept a shorter new session because failed sessions are not active drafts. Post-commit embedding is best effort per entity; errors are logged and do not roll back an already committed session. Graceful application shutdown allows the configured executor drain window; remaining processing sessions are recovered by the existing startup/scheduled timeout recovery path.
+
+**Task types:** excluded and pending a product decision. Decide before real PROD campaign data is processed; adding task types later requires regenerating embeddings.
 
 ---
 
@@ -700,6 +710,7 @@ Error codes are machine-readable constants. Messages are human-readable. Field i
 | 429 | Too many requests — app-level rate limit (D-096) |
 | 500 | Internal error |
 | 502 | Upstream dependency fault (LLM, email provider) |
+| 502 | Query output truncated at the configured generation limit (`QUERY_OUTPUT_TRUNCATED`) |
 | 503 | Temporarily unavailable — daily cost cap reached (D-096) |
 | 504 | Synchronous query exceeded its deadline (D-052) |
 

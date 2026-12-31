@@ -8,7 +8,7 @@ public final class SessionFailurePolicy {
   public static final int MAX_ATTEMPTS = 4;
 
   private static final Set<String> NON_RETRYABLE_CODES =
-      Set.of("INVALID_INPUT", "CONFIGURATION_ERROR");
+      Set.of("INVALID_INPUT", "CONFIGURATION_ERROR", "LLM_OUTPUT_TRUNCATED");
   private static final Set<String> SAFE_FAILURE_CODES =
       Set.of(
           "EXTRACTION_FAILED",
@@ -20,7 +20,8 @@ public final class SessionFailurePolicy {
           "PIPELINE_DISPATCH_FAILED",
           "GEMINI_QUOTA_EXCEEDED",
           "INVALID_INPUT",
-          "CONFIGURATION_ERROR");
+          "CONFIGURATION_ERROR",
+          "LLM_OUTPUT_TRUNCATED");
   private static final Set<String> SAFE_FAILURE_STAGES =
       Set.of(
           "EXTRACTION",

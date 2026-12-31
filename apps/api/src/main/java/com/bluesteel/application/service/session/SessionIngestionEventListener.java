@@ -9,6 +9,7 @@ import com.bluesteel.application.port.out.session.NarrativeBlockRepository;
 import com.bluesteel.application.port.out.session.SessionRepository;
 import com.bluesteel.domain.campaign.Campaign;
 import com.bluesteel.domain.exception.GeminiQuotaExceededException;
+import com.bluesteel.domain.exception.LlmOutputTruncatedException;
 import com.bluesteel.domain.exception.StaleSessionAttemptException;
 import com.bluesteel.domain.session.NarrativeBlock;
 import com.bluesteel.domain.session.Session;
@@ -37,6 +38,7 @@ public class SessionIngestionEventListener {
   private static final String DIFF_GENERATION_FAILED = "DIFF_GENERATION_FAILED";
   private static final String PIPELINE_DISPATCH_FAILED = "PIPELINE_DISPATCH_FAILED";
   private static final String GEMINI_QUOTA_EXCEEDED = "GEMINI_QUOTA_EXCEEDED";
+  private static final String LLM_OUTPUT_TRUNCATED = "LLM_OUTPUT_TRUNCATED";
 
   private final SessionRepository sessionRepository;
   private final NarrativeBlockRepository narrativeBlockRepository;
@@ -234,7 +236,9 @@ public class SessionIngestionEventListener {
     String recordedFailureCode =
         originalFailure instanceof GeminiQuotaExceededException
             ? GEMINI_QUOTA_EXCEEDED
-            : failureCode;
+            : originalFailure instanceof LlmOutputTruncatedException
+                ? LLM_OUTPUT_TRUNCATED
+                : failureCode;
     int updated;
     try {
       updated =
